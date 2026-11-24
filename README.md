@@ -62,7 +62,7 @@ SKIP_WEB=1 bash build.sh                 # 跳过前端构建，沿用 internal/
 ```
 
 把 `dist/plugins/` 中的插件放进 `[plugins] dir`（默认 `./plugins`），或把 `dir` 指向
-`dist/plugins`。插件目录为空或缺少默认 provider 时 bot 拒绝启动。
+`dist/plugins`。没有已启用的插件或缺少默认 provider 时 bot 拒绝启动。
 
 ## ⚙️ 配置
 
@@ -73,10 +73,14 @@ SKIP_WEB=1 bash build.sh                 # 跳过前端构建，沿用 internal/
 token = "YOUR_BOT_TOKEN"
 admin = [123456]           # 管理员用户 ID
 
-[plugins.netease]          # 每个插件一个配置段，原样传给插件
+[plugins.netease]          # 每个插件一个配置段
 music_u = ""               # 可留空，之后用 /login 登录；下载无损需 VIP
 level = "hires"            # 优先音质，无权限时自动降级
 ```
+
+每个插件段里的 `enabled`、`instances`、`proxy` 由 bot 解释，其余键原样传给插件：`enabled = false`
+停用该插件；`proxy` 让该插件的接口请求单独走一个代理（如 `socks5://127.0.0.1:1080`），音频下载仍用
+`[plugins] proxy`。
 
 - 完整配置项及说明见 `config_example.toml`，或用 `./TuneweaveBot gen-config` 按已装插件生成
 - 环境变量可覆盖 `[bot]`、`[webapp]`、`[plugins]`、`[database]`、`[download]`、`[log]` 的配置项，格式为
@@ -87,7 +91,7 @@ level = "hires"            # 优先音质，无权限时自动降级
 ### 面板（Mini App）
 
 面板是一个 Telegram Mini App：用户可以查看点过的歌曲、搜索点歌，`[bot] admin` 中的管理员还能查看
-状态与统计、管理缓存、登录、更新插件、查看配置与日志。填写公网 HTTPS 地址后启用，留空则不启动 HTTP 服务：
+状态与统计、管理缓存、登录、管理插件（安装、更新、启用与停用、卸载）、查看配置与日志。填写公网 HTTPS 地址后启用，留空则不启动 HTTP 服务：
 
 ```toml
 [webapp]
@@ -232,6 +236,10 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 版本相同但构建更新时，向管理员发送「立即更新」按钮（24 小时内有效，仅可用一次）。更新前校验
 sha256 与版本信息并备份旧文件，新版本加载失败时自动回滚。本地构建的插件不参与自动更新。
 
+**插件管理**：面板的插件页可以用下载地址安装插件、启用或停用插件、卸载插件，操作后 bot 在当前任务
+完成后重载。安装与启用前会先试加载，失败时不改动现有插件；默认 provider 不能停用或卸载；卸载只删除
+插件文件，配置段与登录信息保留。
+
 **Guest Mode**：在 @BotFather 开启后，在任意聊天回复分享链接或语音并 `@你的Bot`，或直接
 `@你的Bot 分享链接`。已缓存的歌曲直接发送，未缓存的返回歌曲信息与「在 Bot 中获取」按钮。
 用 `/setcachechat` 设置缓存群后，未缓存的歌曲会先上传到缓存群再发给访客。自建 Bot API 需支持
@@ -239,13 +247,15 @@ Bot API 10.0 的 `guest_message` 与 `answerGuestQuery`。
 
 ## 🧩 插件开发
 
-插件是独立的 Go module，编译为 `.wasm`（可 gzip 为 `.wasm.gz`）放入插件目录即可。
+插件是独立的 Go module，可以放在自己的仓库里：实现 `pluginsdk` 的接口并注册，编译为 `.wasm`
+（可 gzip 为 `.wasm.gz`）放入插件目录或从面板安装即可。
 
-- `pluginsdk/`：插件 SDK
+- `pluginsdk/`：插件 SDK，`pluginsdk/plugintest` 用原生 `go test` 测试插件
+- `./TuneweaveBot plugin-call <wasm> <action> [payload]`：不启动 bot，直接调用插件的一个 action
 - `plugins/netease/`：官方网易云插件（provider、识曲、登录）
 - `plugins/example/`：最小示例
 
-ABI、action 列表与开发步骤见 [`plugins/README.md`](plugins/README.md)。
+接口、ABI 与开发步骤见 [`plugins/README.md`](plugins/README.md)。
 
 ## 📄 许可
 

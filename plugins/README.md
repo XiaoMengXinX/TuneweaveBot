@@ -8,38 +8,63 @@ TuneweaveBot 的核心原则是**宿主对具体平台零知识**：所有与音
 SSRF 防护）、提供按插件隔离的 KV、把插件能力包装成
 `provider.Provider` / `provider.Recognizer` / `provider.Authenticator`。
 
-插件是独立的 Go module，只要通过 `pluginsdk` 注册一个 `handle` 函数并在 manifest
-里声明能力即可，无需了解宿主内部。
+插件是独立的 Go module：实现 `pluginsdk` 里的几个接口，用 `pluginsdk.Register` 注册即可，
+无需了解宿主内部，也不用自己处理 ABI。
 
 ---
 
 ## 1. 快速开始
 
-```sh
-cp -r plugins/example plugins/foo        # 复制最小示例
-```
-
-1. 改 `plugins/foo/go.mod` 的 module 路径。
-2. 在 manifest 里把 `name`/`display_name`/`code` 换成你的平台。
-3. 实现 `provider.match` / `provider.resolve`（最小可用的点歌只需这两个）。
-4. 构建并验证：
-
-```sh
-NAME=foo bash build-plugins.sh && cp dist/plugins/foo.wasm.gz plugins/
-# config.toml 里 [plugins] enabled = ["foo"]，然后 /music foo <ID>
-# （match + resolve 即可点歌；实现 provider.search 后可用 /search foo <关键词>）
-```
-
-`go.work` 已包含 `.`、`./pluginsdk`、`./plugins/netease`、`./plugins/example`。
-新插件的 `go.mod` 里加：
+一个能点歌的插件只需要实现 `Match` 和 `Resolve`：
 
 ```go
-require github.com/XiaoMengXinX/TuneweaveBot/pluginsdk v0.0.0
+package main
 
-replace github.com/XiaoMengXinX/TuneweaveBot/pluginsdk => ../../pluginsdk
+import "github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+
+func init() {
+	pluginsdk.Register(pluginsdk.Plugin{
+		Manifest: pluginsdk.Manifest{
+			Name:             "foo",
+			DisplayName:      "Foo 音乐",
+			Version:          "1.0.0",
+			Code:             "foo",
+			Commands:         []pluginsdk.Command{{Name: "foo", Description: "使用 Foo 音乐点歌"}},
+			HTTPAllowedHosts: []string{"api.foo.example"},
+		},
+		Provider: provider{},
+	})
+}
+
+func main() {}
+
+type provider struct{}
+
+// Match 识别文本里的链接或 ID，不属于本平台时返回 nil。
+func (provider) Match(c *pluginsdk.Context, text string) (*pluginsdk.Ref, error) { ... }
+
+// Resolve 返回元数据与可下载的音频地址。
+func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) { ... }
 ```
 
-并把目录加进 `go.work`（`go work use ./plugins/foo`）。
+完整示例见 `plugins/example`，可以整个复制后修改。插件可以放在本仓库，也可以放在自己的仓库：
+
+- 本仓库内：`go.mod` 用 `replace github.com/XiaoMengXinX/TuneweaveBot/pluginsdk => ../../pluginsdk`，
+  并执行 `go work use ./plugins/foo`。
+- 独立仓库：`go get github.com/XiaoMengXinX/TuneweaveBot/pluginsdk@<commit>`，无需 clone 本仓库。
+
+构建、测试与试跑：
+
+```sh
+go test ./...                                  # 原生单测，见 §8
+CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
+  go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o foo.wasm .
+TuneweaveBot plugin-call foo.wasm manifest     # 不启动 bot，直接调用一次 action
+TuneweaveBot plugin-call foo.wasm provider.resolve '{"ref":{"id":"123"}}'
+```
+
+把 `foo.wasm` 放进插件目录后重载，或在面板的插件页用下载地址安装，然后 `/music foo <ID>`。
+实现 `Search` 后可用 `/search foo <关键词>`。
 
 ---
 
@@ -70,8 +95,9 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
   -o dist/plugins/<name>.wasm ./plugins/<name>
 ```
 
-文件名（去掉 `.wasm` / `.wasm.gz`）用于匹配 `[plugins] enabled`。插件通过 manifest 的 `name`
-注册为 provider，两者通常保持一致。默认 provider 缺失或插件目录为空时宿主拒绝启动。
+文件名（去掉 `.wasm` / `.wasm.gz`）对应配置段 `[plugins.<name>]`，插件通过 manifest 的 `name`
+注册为 provider，两者应保持一致（面板安装时按 manifest 的 `name` 命名文件）。
+`[plugins.<name>] enabled = false` 的插件不加载。默认 provider 缺失或没有已启用的插件时宿主拒绝启动。
 
 ---
 
@@ -90,93 +116,107 @@ concurrency` 限制。这样下载再多也不会挡住搜索、翻页等轻量�
   执行 `init`（并重放最近一次登录凭据，见 §6）。
 - **隔离**：KV 与 `config.get` 都按插件名隔离，插件之间互不可见。
 
-因此插件代码应当是**无状态可重入**的：把会话状态放进 KV，而不是包级变量——包级变量
-在实例重建后会丢失。
+因此插件代码应当是**无状态可重入**的：把会话状态放进 KV，而不是包级变量。包级变量
+在实例重建后会丢失，只适合放 `Init` 里能重新建立的东西（如 API 客户端）。
 
 ---
 
-## 4. ABI v1
+## 4. ABI v2
+
+SDK 已封装全部协议，写插件不需要读这一节；它面向想了解底层或排查问题的人。
 
 ### 导出（插件 → 宿主）
 
 | 导出 | 说明 |
 | --- | --- |
 | `_initialize` | Go `c-shared` reactor 自带，宿主实例化时调用 |
-| `alloc(size u32) -> u32` | 分配并持有内存（SDK 用 map 固定，避免 GC 移动） |
-| `dealloc(ptr u32, size u32)` | 释放 `alloc`/`handle` 返回的内存 |
-| `handle(ptr u32, len u32) -> u64` | 处理一次调用，返回 `ptr \| len<<32` |
+| `alloc(size u32) -> u32` | 分配并持有内存（SDK 用 map 固定，避免被 GC 回收） |
+| `dealloc(ptr u32)` | 释放 `alloc`/`handle` 返回的内存 |
+| `handle(reqPtr, reqLen, blobPtr, blobLen u32) -> u64` | 处理一次调用，返回 `ptr \| len<<32` |
 
-Go 的 reactor 模块不会执行 `main()`，插件必须在 `init()` 里注册入口：
-
-```go
-func init() { pluginsdk.Main(handle) }
-func main() {}
-```
+Go 的 reactor 模块不会执行 `main()`，所以插件在 `init()` 里调用 `pluginsdk.Register`。
 
 ### 导入（宿主 → 插件）
 
-宿主导出模块 `host` 的唯一函数：
+宿主导出模块 `host` 的两个函数：
 
 ```text
-host.call(namePtr, nameLen, reqPtr, reqLen, respPtr, respCap) -> i64
+host.call(namePtr, nameLen, reqPtr, reqLen, blobPtr, blobLen, respPtr, respCap) -> i64
+host.read(stream, bufPtr, bufCap) -> i32
 ```
 
+`host.call` 的返回值：
+
 - `>= 0`：写入 `respPtr` 的字节数
-- `-2`：缓冲区不足；宿主在 `respPtr` 前 8 字节写入所需大小，插件扩容后重试
+- `-2`：缓冲区不足；宿主在 `respPtr` 前 8 字节写入所需大小，插件扩容后用 `host.take` 取走
 - `-1`：其他错误
 
-host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配并传入。整套协议由
-`pluginsdk` 处理，插件作者只需调用 `Context` 方法。
+`host.read` 把一个 HTTP 响应体读进缓冲区：`> 0` 为读到的字节数，`0` 表示读完，`-1` 表示出错。
 
-### 信封
+host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并传入。
 
-请求与响应都是 UTF-8 JSON，二进制字段用 base64：
+### 信封与二进制数据
+
+请求与响应都是 UTF-8 JSON：
 
 ```json
-{"abi":1,"action":"provider.resolve","payload":{"ref":{"id":"123"}}}
+{"abi":2,"action":"provider.resolve","payload":{"ref":{"id":"123"}}}
 {"ok":true,"data":{"track":{"title":"..."}}}
 {"ok":false,"error":{"code":"not_found","message":"song 123"}}
 ```
 
+二进制数据不进 JSON，作为 blob 原样随调用传递：识曲的音频（宿主 → 插件）、HTTP 请求体、
+`media.write` 的分块、`kv.set` 的值（插件 → 宿主）。HTTP 响应体留在宿主，插件通过
+`host.read` 按需读取，所以读多大的响应都不会在插件内存里多放一份。
+
 错误码：`no_result`、`unsupported`、`auth_required`、`rate_limited`、`not_found`、
-`invalid_request`、`internal`。宿主据此映射用户文案，`message` 只写日志不直接展示。
-用 `pluginsdk.Fail(code, message)` 构造。
+`invalid_request`、`internal`，对应 `pluginsdk.Code*` 常量。宿主据此映射用户文案，`message`
+只写日志不直接展示。用 `pluginsdk.Fail(code, message)` 构造。
 
 ---
 
-## 5. Actions
+## 5. 能力与接口
 
-| Action | Payload → Data | 能力 |
+`pluginsdk.Plugin` 的字段决定插件声明的能力，SDK 据此生成 manifest 的 `capabilities`：
+
+| 字段 | 接口 | 能力 |
 | --- | --- | --- |
-| `manifest` | `{}` → manifest | 必需 |
-| `init` | `{config, credential}` → `null` | 必需 |
-| `shutdown` | `{}` → `null` | 必需 |
-| `provider.match` | `{text}` → `{ref}` 或 `{ref:null}` | provider |
-| `provider.canonicalize` | `{ref}` → `{ref}` | provider |
-| `provider.resolve` | `{ref}` → `{track}` | provider |
-| `provider.metadata` | `{ref}` → `{track: {ref,title,artists,album,duration_ms}}` | provider（可选） |
-| `provider.search` | `{keyword,limit,offset}` → `{items,total}` | provider |
-| `provider.lyrics` | `{ref}` → `{lrc,title,artists,album}` | provider |
-| `recognizer.recognize` | `{audio(b64),mime}` → `{ref}` | recognizer |
-| `auth.status` | `{}` → `{authenticated,account}` | auth |
-| `auth.begin` | `{mode}` → `{type,content,key,expires_in}` | auth |
-| `auth.poll` | `{key}` → `{state,credential,nickname,persist?}` | auth |
-| `auth.submit` | `{key,token}` → `{state,credential,nickname,persist?}` | auth（token 登录） |
-| `auth.apply` | `{credential}` → `null` | auth |
+| `Provider` | `Provider`：`Match`、`Resolve` | provider |
+| `Recognizer` | `Recognizer`：`Recognize` | recognizer |
+| `Auth` | `Authenticator`：`Status`、`Begin`、`Apply` | auth |
+| `Manifest.Media = true` | 使用 `Context.OpenMedia` / `DownloadToScratch` | media（见 §9） |
 
-能力相互独立：只做点歌实现 `provider.*`；识曲另加 `recognizer.recognize`；登录另加
-`auth.*`；需要在插件内解密音频再交给宿主的另加 `media`（见 §9）。只有**默认 provider**
-必须具备 `provider` 能力。
+能力相互独立，只有**默认 provider** 必须具备 `provider` 能力。`Init` 可选，在每个实例创建时
+调用一次，参数 `credential` 是最近一次登录得到的凭据（没有时为空）。
 
-- `provider.match`：**在每条消息上调用**，只做本地解析（识别链接/ID），不得做重网络
-  请求（短链跳转除外）。无法识别时返回 `{ref:null}`。
-- `provider.canonicalize`：把节目、电台等子资源归一成可缓存的歌曲 `ref`。
-- `provider.resolve`：返回元数据与可下载音频；没有音频时同时返回 `no_audio: {code, fee, reason}`，
-  `reason` 是给用户看的原因（如“无版权或已下架”），宿主原样展示，空时显示通用提示。
-- `provider.metadata`：只返回展示用元数据（Guest Mode 等场景）。未实现时宿主回退到
-  `provider.resolve`；resolve 代价高（如需下载解密）的插件应当实现它。
+`Provider` 的值还可以实现下面的可选接口，没实现的 action 由 SDK 返回 `unsupported`：
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `Searcher` | `Search(c, keyword, limit, offset)` | `/search` 与面板搜索 |
+| `LyricsProvider` | `Lyrics(c, ref)` | 歌词 |
+| `MetadataProvider` | `Metadata(c, ref)` | 只取展示用元数据 |
+| `Canonicalizer` | `Canonicalize(c, ref)` | 把节目、电台等子资源归一成可缓存的歌曲 `ref`，未实现时原样返回 |
+
+`Auth` 的值按登录方式另外实现 `AuthPoller`（`Poll`，二维码与链接登录）或 `AuthSubmitter`
+（`Submit`，token 登录），见 §6。
+
+- `Match`：**在每条消息上调用**，只做本地解析（识别链接/ID），不得做重网络请求
+  （短链跳转除外）。无法识别时返回 `nil, nil`。
+- `Resolve`：返回元数据与可下载音频。没有音频时把元数据和 `*pluginsdk.NoAudio` 一起返回：
+  `return track, &pluginsdk.NoAudio{Reason: "无版权或已下架"}`。`Reason` 是给用户看的原因，
+  宿主原样展示，空时显示通用提示。
+- `Metadata`：用于 Guest Mode 等只需要展示信息的场景。未实现时宿主回退到 `Resolve`；
+  `Resolve` 代价高（如需下载解密）的插件应当实现它。
+
+对应的 action 名（`plugin-call` 与 `plugintest` 里使用）：`manifest`、`init`、
+`provider.match`、`provider.canonicalize`、`provider.resolve`、`provider.metadata`、
+`provider.search`、`provider.lyrics`、`recognizer.recognize`、`auth.status`、`auth.begin`、
+`auth.poll`、`auth.submit`、`auth.apply`。
 
 ### Manifest
+
+manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生成。序列化后的样子：
 
 ```json
 {
@@ -187,7 +227,7 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
   "build_time": "2026-11-03T01:40:00Z",
   "update_url": "https://github.com/<owner>/<repo>/releases/download/plugin/example.wasm.gz",
   "version_url": "https://github.com/<owner>/<repo>/releases/download/plugin/version.json",
-  "abi": 1,
+  "abi": 2,
   "code": "ex",
   "capabilities": ["provider", "recognizer", "auth"],
   "auth_required": false,
@@ -197,7 +237,7 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
     {"name": "program", "description": "按节目 ID 点歌", "type": "template",
      "template": "https://example.com/program?id={args}"}
   ],
-  "resources": {"memory_mb": 128, "instances": 1},
+  "resources": {"instances": 1},
   "http_allowed_hosts": ["example.com"],
   "link_hosts": ["example.com"],
   "config_schema": [
@@ -207,7 +247,7 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
 }
 ```
 
-- `name`：`^[a-z0-9][a-z0-9_-]{0,31}$`，用于 `[plugins] enabled/default` 与 `/search <name>`
+- `name`：`^[a-z0-9][a-z0-9_-]{0,31}$`，用于 `[plugins.<name>]`、`[plugins] default` 与 `/search <name>`
 - `code`：`^[a-z0-9]{1,8}$`，用于 Telegram 回调/start 参数（`code_base64url(id)`）
 - `commit` / `build_time`：可选，构建所用的 git commit 与构建时间（RFC 3339），显示在
   `/status`。通常用 `-ldflags "-X main.commitSHA=... -X main.buildTime=..."` 在构建时注入，
@@ -224,8 +264,7 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
 - `link_hosts`：`provider.match` 能识别的链接域名（子串匹配）。声明后，像链接的文本只有
   包含其中某个域名时才会调用该插件的 `provider.match`；纯 ID 等不像链接的文本不受影响。
   不声明则每条消息都会调用
-- `resources.instances`：插件支持的最大实例数，运维配置超过它时按它截断；`memory_mb`
-  目前仅作文档提示
+- `resources.instances`：插件支持的最大实例数，运维配置超过它时按它截断
 
 ### config_schema
 
@@ -236,18 +275,18 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
 
 字段：`key`（`^[a-z0-9][a-z0-9_]*$`）、`type`（`string`/`int`/`bool`）、
 `default`（可选，类型须与 `type` 一致）、`comment`（可选注释）、`secret`
-（可选，true 时模板只写键名+空值，不写默认值）。宿主不校验配置项的业务语义，
-那是插件在 `init` 里的事（例如音质枚举、降级逻辑）。
+（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`instances`、`proxy` 由宿主
+解释，不能用作配置项的 `key`。宿主不校验配置项的业务语义，那是插件在 `Init` 里的事
+（例如音质枚举、降级逻辑）。插件用 `c.Config(&cfg)` 读取自己的配置段。
 
 ### Track / Ref
 
-插件返回的 `ref`、`track`、`track summary` 字段与宿主 `internal/provider/types.go`
-一致。`ref.page_url` / `ref.share_text` 在没有额外 RPC 时提供展示链接，`track` 中的
+`pluginsdk.Ref`、`Track`、`TrackSummary` 的字段与宿主 `internal/provider/types.go` 一致。`ref.page_url` / `ref.share_text` 在没有额外 RPC 时提供展示链接，`track` 中的
 同名字段优先。`track.bit_rate` 单位为 bps。
 
-`track.tag_format` 可选 `netease163key`、`id3` 或空（不写标签）。`id3` 是通用格式，宿主按
-文件类型写成 ID3（mp3）、Vorbis comment（flac）或 iTunes ilst（m4a/mp4），封面由宿主
-下载并嵌入。`track.tag_payload` 结构：
+`Track.TagFormat` 可选 `TagFormatNetease163Key`、`TagFormatID3` 或空（不写标签）。`id3` 是通用格式，
+宿主按文件类型写成 ID3（mp3）、Vorbis comment（flac）或 iTunes ilst（m4a/mp4），封面由宿主
+下载并嵌入。此时 `Track.TagPayload` 填 `pluginsdk.Tags`，序列化后的结构：
 
 ```json
 {
@@ -262,92 +301,115 @@ host 函数**不回调插件的 `alloc`**，响应缓冲区由插件预先分配
 除 `title`/`artists`/`album` 外均可省略；`custom` 写成 TXXX、同名 Vorbis 字段或
 `----:com.apple.iTunes:<key>`。
 
-`command.handle`、`callback.handle`、`inline.handle`、`message.match` 为 ABI 预留，v1 不调用。
-
 ---
 
 ## 6. 登录（auth）
 
-宿主把登录抽象成多态流程，由 `auth.begin` 的返回类型决定交互方式：
+宿主把登录抽象成多态流程，由 `Begin` 返回的 `AuthChallenge.Type` 决定交互方式：
 
-| `type` | 交互 | 需要实现 |
+| `Type` | 交互 | 需要实现 |
 | --- | --- | --- |
-| `qr` | 宿主把 `content` 渲染成二维码，轮询 `auth.poll` | `begin`+`poll` |
-| `link` | 宿主把 `content` 作为链接发出，轮询 `auth.poll` | `begin`+`poll` |
-| `token` | 宿主提示用户回复消息发送 token，收到后调 `auth.submit` | `begin`+`submit` |
+| `AuthQR` | 宿主把 `Content` 渲染成二维码，轮询 `Poll` | `Authenticator` + `AuthPoller` |
+| `AuthLink` | 宿主把 `Content` 作为链接发出，轮询 `Poll` | `Authenticator` + `AuthPoller` |
+| `AuthToken` | 宿主提示用户回复消息发送 token，收到后调 `Submit` | `Authenticator` + `AuthSubmitter` |
 
-`/login <provider>` 用默认交互；`/login <provider> token` 请求 token 交互
-（`auth.begin` 会收到 `{mode:"token"}`）。一个插件可同时支持多种方式：按 `mode`
-在 `auth.begin` 里返回不同的 `type`。
+`/login <provider>` 用默认交互；`/login <provider> token` 请求 token 交互（`Begin` 的 `mode`
+为 `"token"`）。一个插件可同时支持多种方式：按 `mode` 在 `Begin` 里返回不同的 `Type`。
 
-- `auth.status` → `{authenticated, account}`：宿主启动时与每 30 分钟各查一次；返回
-  未登录会暂停该 provider 的下载并每 2 小时提醒管理员，直到恢复。网络错误不算失效。
-- `auth.poll`（qr/link）→ `{state}`：`waiting`/`scanned`/`success`/`expired`。
-- `auth.submit`（token）→ 同 `auth.poll` 的结果结构；token 无效返回 `expired`。
-- 成功时返回 `credential`（宿主广播给池内所有实例）、可选 `nickname`，以及可选
-  `persist:{section,key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
-- `auth.apply`：宿主把 `credential` 广播到每个实例时调用，你在这里更新内存状态并
-  `KVSet` 持久化，使实例重建后仍能自动登录。
+- `Status`：宿主启动时与每 30 分钟各查一次；返回未登录会暂停该 provider 的下载并每 2 小时
+  提醒管理员，直到恢复。网络错误不算失效，直接返回 error 即可。
+- `Poll`（二维码、链接）返回 `AuthState`，`State` 为 `AuthWaiting`/`AuthScanned`/`AuthSuccess`/`AuthExpired`。
+- `Submit`（token）返回同样的 `AuthState`；token 无效返回 `AuthExpired`。
+- 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
+  `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
+- `Apply`：宿主把 `Credential` 广播到每个实例时调用，在这里更新内存状态并 `KVSet` 持久化，
+  使实例重建后仍能自动登录。
 
-凭据读取优先级建议：登录持久化的 KV > 配置文件里的字段。参见
-`plugins/netease/auth.go`。
+凭据读取优先级建议：登录持久化的 KV > 配置文件里的字段。参见 `plugins/netease/auth.go`。
 
 ---
 
 ## 7. 宿主能力
 
-| host name | 说明 |
+宿主能力都通过 `*pluginsdk.Context` 使用：
+
+| 方法 | 说明 |
 | --- | --- |
-| `log` | `{level,message}`，level 为 `debug`/`info`/`warn`/`error`，宿主带上 `plugin=<name>` 字段 |
-| `http.request` | `{method,url,headers,body_b64,timeout_ms}` → `{status,headers,body_b64}` |
-| `kv.get/set/delete/list` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
-| `config.get` | 只返回该插件的 `[plugins.<name>]` |
-| `time.now` / `random` | 便利接口（wasip1 下系统时间/熵不可直接用） |
-| `media.open/write/close/abort` | 把插件生成的大音频流式落盘（需声明 `media` 能力），见 §9 |
+| `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
+| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`instances`/`proxy`） |
+| `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
+| `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
+| `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |
+
+时间与随机数直接用标准库（`time.Now`、`crypto/rand`），宿主已为沙箱接上真实时钟与熵源。
 
 `[log] level = "debug"` 时，宿主还会记录每次插件调用（action、常驻/临时实例、耗时、错误）
 以及插件发出的每个 HTTP 请求和下载（方法、不含 query 的地址、状态码、大小、耗时）。插件自己的
 debug 日志不要写入 cookie、token 等凭据内容。
 
-`pluginsdk.NewHTTPClient()` 返回一个把请求转发到 `http.request` 的 `*http.Client`，
-依赖 `net/http` 的第三方库（如 `Music163Api-Go`）几乎可以原样跑在插件里。
+`pluginsdk.NewHTTPClient()` 的用法与普通 `*http.Client` 相同，依赖 `net/http` 的第三方库
+（如 `Music163Api-Go`）几乎可以原样跑在插件里。响应体是流式的：`resp.Body` 读多少，宿主才
+传多少，读完或 `Close` 后释放；没关闭的响应体在本次插件调用结束时由宿主关闭。
 
 HTTP 约定：
 
 - 只允许 http/https；默认拒绝环回、私网、链路本地地址（宿主可配置）
 - 只允许 `http_allowed_hosts` 列出的 host
-- 不自动跟随重定向（`CheckRedirect = ErrUseLastResponse`），由插件自己处理
-- 4xx/5xx 作为正常响应返回，只有传输错误才是 host error
-- 单次响应体有大小上限（`[plugins] http_max_bytes`，默认 8MB）
-- 代理（`[plugins] proxy`）由宿主统一应用，插件无需关心
+- 宿主不跟随重定向，3xx 原样交回，由插件的 `http.Client` 按标准库规则跟随，每一跳都受上述限制
+- 4xx/5xx 作为正常响应返回，只有传输错误才是 error
+- 请求的 `context` 截止时间会作为超时传给宿主
+- 单个响应体有大小上限（`[plugins] http_max_bytes`，默认 16MB），读到超过上限时报错
+- 代理由宿主应用：`[plugins.<name>] proxy` 只作用于该插件的这些请求，未设置时用
+  `[plugins] proxy`，插件无需关心
 
 ---
 
-## 8. 开发建议
+## 8. 测试与开发建议
 
-1. **纯逻辑单测**：链接解析、字段映射写成不依赖 `Context` 的函数，在宿主上直接
-   `go test`。`//go:wasmexport` / `//go:wasmimport` 只在 `//go:build wasip1` 文件里，
-   非 wasm 构建用 SDK 的 stub，因此插件 module 能跑原生单测。
-2. **无状态**：会话态放 KV，不要放包级变量（实例重建会丢）。
-3. **match 要轻**：`provider.match` 每条消息都调用，别做重网络请求。
-4. **错误要分类**：用 `pluginsdk.Fail` 返回恰当的错误码，宿主据此给用户文案。
-5. **panic 安全**：插件 panic 被 SDK 转成 `internal`；超时/trap/OOM 时实例被重建。
+`pluginsdk/plugintest` 提供一个假宿主，插件 module 用原生 `go test` 就能测完整的调用路径，
+不需要构建 wasm，也不需要运行 bot：
+
+```go
+func TestResolve(t *testing.T) {
+	host := plugintest.New(t)
+	host.Config = map[string]any{"level": "hires"} // [plugins.<name>] 段
+	host.Transport = fakePlatform                  // http.RoundTripper，伪造平台接口的响应
+
+	// 与宿主一样先 init，再调用其他 action
+	if err := host.Call("init", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Track pluginsdk.Track }
+	if err := host.Call("provider.resolve", map[string]any{"ref": map[string]string{"id": "123"}}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+}
+```
+
+`host.Call` 走的是与真实宿主相同的信封与分发逻辑；`host.KV`、`host.Logs`、`host.Media`
+可以预置或断言。纯逻辑（链接解析、字段映射）仍建议写成不依赖
+`Context` 的函数直接测。真实的 wasm 用 `TuneweaveBot plugin-call` 试跑（KV 在内存中，
+调用结束即丢弃；`-config` 传配置，`-blob` 传识曲音频等二进制）。
+
+1. **无状态**：会话态放 KV，不要放包级变量（实例重建会丢）。
+2. **match 要轻**：`Match` 每条消息都调用，别做重网络请求。
+3. **错误要分类**：用 `pluginsdk.Fail` 返回恰当的错误码，宿主据此给用户文案；其他 error
+   一律按 `internal` 处理。
+4. **panic 安全**：插件 panic 被 SDK 转成 `internal`；超时/trap/OOM 时实例被重建。
 
 ---
 
 ## 9. 数据面较大的平台（下载即解密）
 
 有些平台的音频是加密流，需要先取密钥再解密。宿主对加密一无所知，
-所以解密必须在插件内完成；但解密后的整轨可达几十 MB，用 `provider.resolve` 的
-JSON 响应一次性穿过 ABI 既撞 `http_max_bytes` 又占实例内存。
+所以解密必须在插件内完成；解密后的整轨可达几十 MB，需要流式交给宿主。
 
-正确切分用 **media 能力**：插件在 manifest 声明 `"media"`，自己完成解密，然后用
-`Context.OpenMedia(ext)` 向宿主申请一个写入会话，分块 `sink.Write(chunk)` 把解密
-字节流式交给宿主落盘，`sink.Close()` 结束；最后把 `track.AudioURL` 填成
-`pluginsdk.MediaRef(sink.Token())`。宿主识别这个哨兵后直接使用已落盘的文件，跳过
-URL 下载与校验。失败时 `sink.Abort()` 让宿主删除半成品。
+做法是用 **media 能力**：插件设置 `Manifest.Media = true`，自己完成解密，然后用
+`c.OpenMedia(ext)` 向宿主申请一个写入会话，分块 `sink.Write(chunk)` 把解密字节流式交给
+宿主落盘，`sink.Close()` 结束；最后把 `Track.AudioURL` 填成 `sink.Ref()`。宿主直接使用
+已落盘的文件，跳过 URL 下载与校验。失败时 `sink.Abort()` 让宿主删除半成品。
 
-密文本身也可以交给宿主下载：`Context.DownloadToScratch(url, opts)` 用宿主的多线程
+密文本身也可以交给宿主下载：`c.DownloadToScratch(url, opts)` 用宿主的多线程
 下载器把文件落到沙箱内可写的 `/scratch`，并把进度（附 `opts.Title/Album`）实时显示在
 状态消息里。该文件只在本次调用内有效，调用结束后宿主会删除。插件自己的临时文件也应
 写在 `/scratch` 下。单个媒体文件（`media.write` 累计或 `media.download`）上限 2 GiB。

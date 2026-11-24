@@ -72,7 +72,7 @@ func New(t testing.TB) *Host {
 }
 
 // Call 像宿主一样调用已 Register 的插件：action 与 payload 见插件开发文档的
-// Actions 一节，blob 是随请求传递的原始字节（如识曲音频），结果解码到 out。
+// “能力与接口”一节，blob 是随请求传递的原始字节（如识曲音频），结果解码到 out。
 // 插件返回的错误是 *pluginsdk.Error。
 func (h *Host) Call(action string, payload any, blob []byte, out any) error {
 	rawPayload, err := json.Marshal(payload)
