@@ -305,6 +305,7 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 		Capabilities []string `json:"capabilities"`
 		Instances    int      `json:"instances"`
 		Default      bool     `json:"default"`
+		Enabled      bool     `json:"enabled"`
 		Updatable    bool     `json:"updatable"`
 		Path         string   `json:"path"`
 		Auth         string   `json:"auth"`
@@ -322,7 +323,7 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			Name: info.Name, DisplayName: info.DisplayName, Version: info.Version,
 			Build:        plugin.BuildLabel(info.Commit, info.BuildTime),
 			Capabilities: nonNil(info.Capabilities), Instances: info.Instances,
-			Default:   info.Name == a.providers.DefaultName(),
+			Default: info.Name == a.providers.DefaultName(), Enabled: true,
 			Updatable: info.Updatable, Path: info.Path, Auth: "none",
 		}
 		if _, ok := a.auth.Get(info.Name); ok {
@@ -332,6 +333,10 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			}
 		}
 		plugins = append(plugins, dto)
+	}
+	// 停用的插件没有加载，只知道文件名
+	for _, f := range a.plugins.Disabled() {
+		plugins = append(plugins, pluginDTO{Name: f.Name, DisplayName: f.Name, Capabilities: []string{}, Path: f.Path, Auth: "none"})
 	}
 	rollbacks := []rollbackDTO{}
 	for _, rb := range a.plugins.Rollbacks() {
@@ -413,6 +418,75 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 		a.requestReload()
 	}
 	return map[string]any{"results": results, "reloading": reloading}, nil
+}
+
+// pluginChange 串行执行一次插件变更（与更新互斥），成功后重载使其生效。
+// 变更失败的原因直接展示给管理员。
+func (a *App) pluginChange(change func() error) (any, error) {
+	if !a.updating.CompareAndSwap(false, true) {
+		return nil, conflict(msgUpdateBusy)
+	}
+	defer a.updating.Store(false)
+	if err := change(); err != nil {
+		return nil, &apiError{http.StatusUnprocessableEntity, webText{err.Error(), err.Error()}}
+	}
+	a.requestReload()
+	return nil, nil
+}
+
+func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	return a.pluginChange(func() error {
+		// 用 workCtx：安装不因页面关闭或网络抖动而中断
+		ctx, cancel := context.WithTimeout(a.workCtx, updateApplyTimeout)
+		defer cancel()
+		name, err := a.plugins.Install(ctx, req.URL)
+		if err != nil {
+			return err
+		}
+		a.log.Printf("管理员 %d 从面板安装插件 %s: %s", user.ID, name, req.URL)
+		return nil
+	})
+}
+
+func (a *App) apiPluginSetEnabled(r *http.Request, user webapp.User) (any, error) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	name := r.PathValue("name")
+	return a.pluginChange(func() error {
+		if req.Enabled {
+			if err := a.plugins.CheckEnable(r.Context(), name); err != nil {
+				return err
+			}
+		} else if err := a.plugins.CheckDisable(name); err != nil {
+			return err
+		}
+		if err := config.SetPluginEnabled(a.cfgPath, name, req.Enabled); err != nil {
+			return err
+		}
+		a.log.Printf("管理员 %d 从面板设置插件 %s enabled = %t", user.ID, name, req.Enabled)
+		return nil
+	})
+}
+
+func (a *App) apiPluginUninstall(r *http.Request, user webapp.User) (any, error) {
+	name := r.PathValue("name")
+	return a.pluginChange(func() error {
+		if err := a.plugins.Uninstall(name); err != nil {
+			return err
+		}
+		a.log.Printf("管理员 %d 从面板卸载插件 %s", user.ID, name)
+		return nil
+	})
 }
 
 func (a *App) apiReload(r *http.Request, user webapp.User) (any, error) {

@@ -55,6 +55,8 @@ type Rollback struct {
 // Manager 管理已加载的插件并提供 provider/auth/recognizer 适配器。
 type Manager struct {
 	runtime     *Runtime
+	dir         string
+	settings    map[string]Settings
 	plugins     map[string]*Plugin
 	order       []string
 	disabled    []File
@@ -80,6 +82,7 @@ func Load(ctx context.Context, cfg Config, st *store.Store, log *logrus.Logger, 
 }
 
 func (m *Manager) load(ctx context.Context, cfg Config) error {
+	m.dir, m.settings = cfg.Dir, cfg.Plugins
 	files, err := pluginFiles(cfg.Dir)
 	if err != nil {
 		return err

@@ -227,6 +227,8 @@ export interface PluginInfo {
   capabilities: string[]
   instances: number
   default: boolean
+  /** 停用的插件没有加载，只有 name、display_name（文件名）与 path 有意义 */
+  enabled: boolean
   updatable: boolean
   path: string
   auth: AuthState

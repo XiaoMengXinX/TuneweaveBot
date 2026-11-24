@@ -1,11 +1,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
-import { AuthBadge, CellSkeleton, ErrorState } from '../../components/ui'
-import { get, post, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
+import { AuthBadge, CellSkeleton, ErrorState, Switch } from '../../components/ui'
+import { del, get, post, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
 import { useAwaitReload } from '../../lib/hooks'
-import { push } from '../../lib/router'
+import { back, push } from '../../lib/router'
 import { confirmDialog, haptic, useMainButton } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
 
@@ -25,6 +25,15 @@ export function Plugins() {
     onSuccess: (result) => {
       check.reset()
       if (result.reloading) awaitReload()
+    },
+    onError: (error) => toast.error(error),
+  })
+  const [url, setUrl] = useState('')
+  const install = useMutation({
+    mutationFn: () => post('/admin/plugins/install', { url: url.trim() }),
+    onSuccess: () => {
+      setUrl('')
+      awaitReload()
     },
     onError: (error) => toast.error(error),
   })
@@ -79,11 +88,14 @@ export function Plugins() {
                 <span className="cell-title truncate" style={{ display: 'block' }}>
                   {p.display_name}
                 </span>
-                <span className="cell-sub truncate num" style={{ display: 'block' }}>
-                  {p.version}
-                </span>
+                {p.enabled && (
+                  <span className="cell-sub truncate num" style={{ display: 'block' }}>
+                    {p.version}
+                  </span>
+                )}
               </span>
               <span className="cell-side inline">
+                {!p.enabled && <span className="badge">{t.plugins.disabled}</span>}
                 {p.default && <span className="badge accent">{t.common.default}</span>}
                 {p.auth === 'expired' && <AuthBadge auth="expired" />}
                 <span className="chevron">
@@ -149,64 +161,155 @@ export function Plugins() {
             : t.plugins.noUpdateUrl}
         </p>
       </div>
+
+      <h2 className="section-title">{t.plugins.install}</h2>
+      <div className="stack">
+        <input
+          className="text-input mono"
+          inputMode="url"
+          placeholder={t.plugins.installPlaceholder}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+        />
+        <button
+          className="btn"
+          disabled={!url.trim() || install.isPending || apply.isPending}
+          onClick={async () => {
+            if (await confirmDialog(t.plugins.confirmInstall)) install.mutate()
+          }}
+        >
+          {install.isPending && <span className="spinner" />}
+          {t.plugins.installButton}
+        </button>
+        <p className="section-note" style={{ marginTop: 0 }}>
+          {t.plugins.installNote}
+        </p>
+      </div>
     </div>
   )
 }
 
 export function PluginDetail({ name }: { name: string }) {
   const plugins = usePlugins()
+  const p = plugins.data?.plugins.find((x) => x.name === name)
   const manifest = useQuery({
     queryKey: ['admin', 'plugins', name, 'manifest'],
     queryFn: () => get<{ manifest: unknown }>(`/admin/plugins/${name}/manifest`),
+    enabled: p?.enabled === true,
   })
-  const p = plugins.data?.plugins.find((x) => x.name === name)
+  const awaitReload = useAwaitReload()
+  const setEnabled = useMutation({
+    mutationFn: (enabled: boolean) => post(`/admin/plugins/${name}/enabled`, { enabled }),
+    onSuccess: () => awaitReload(),
+    onError: (error) => toast.error(error),
+  })
+  const uninstall = useMutation({
+    mutationFn: () => del(`/admin/plugins/${name}`),
+    onSuccess: () => {
+      back()
+      awaitReload()
+    },
+    onError: (error) => toast.error(error),
+  })
+  const busy = setEnabled.isPending || uninstall.isPending
 
   return (
     <div className="page sub">
       <h1 className="large-title truncate">{p?.display_name ?? name}</h1>
-      {p && (
-        <dl className="card">
-          <div className="kv">
-            <dt>{t.plugins.name}</dt>
-            <dd className="mono selectable">{p.name}</dd>
+      <div className="stack">
+        {p && !p.default && (
+          <div className="card">
+            <div className="cell">
+              <span className="cell-main cell-title">{t.plugins.enabled}</span>
+              <Switch
+                label={t.plugins.enabled}
+                checked={p.enabled}
+                disabled={busy}
+                onChange={async (enabled) => {
+                  const ask = enabled ? t.plugins.confirmEnable : t.plugins.confirmDisable
+                  if (await confirmDialog(ask(p.display_name))) setEnabled.mutate(enabled)
+                }}
+              />
+            </div>
           </div>
-          <div className="kv">
-            <dt>{t.plugins.version}</dt>
-            <dd className="num selectable">{p.version}</dd>
-          </div>
-          {p.build && (
+        )}
+        {p && !p.enabled && (
+          <dl className="card">
             <div className="kv">
-              <dt>{t.plugins.build}</dt>
-              <dd className="num selectable">{p.build}</dd>
+              <dt>{t.plugins.file}</dt>
+              <dd className="mono selectable">{p.path}</dd>
+            </div>
+          </dl>
+        )}
+        {p?.enabled && (
+          <dl className="card">
+            <div className="kv">
+              <dt>{t.plugins.name}</dt>
+              <dd className="mono selectable">{p.name}</dd>
+            </div>
+            <div className="kv">
+              <dt>{t.plugins.version}</dt>
+              <dd className="num selectable">{p.version}</dd>
+            </div>
+            {p.build && (
+              <div className="kv">
+                <dt>{t.plugins.build}</dt>
+                <dd className="num selectable">{p.build}</dd>
+              </div>
+            )}
+            <div className="kv">
+              <dt>{t.plugins.capabilities}</dt>
+              <dd>{t.common.list(p.capabilities) || t.plugins.none}</dd>
+            </div>
+            <div className="kv">
+              <dt>{t.plugins.instances}</dt>
+              <dd className="num">{p.instances}</dd>
+            </div>
+            <div className="kv">
+              <dt>{t.plugins.autoUpdate}</dt>
+              <dd>{p.updatable ? t.plugins.supported : t.plugins.noUpdateDeclared}</dd>
+            </div>
+            <div className="kv">
+              <dt>{t.plugins.file}</dt>
+              <dd className="mono selectable">{p.path}</dd>
+            </div>
+          </dl>
+        )}
+        {p?.default && (
+          <p className="section-note" style={{ marginTop: 0 }}>
+            {t.plugins.defaultLocked}
+          </p>
+        )}
+      </div>
+      {p?.enabled && (
+        <>
+          <h2 className="section-title">Manifest</h2>
+          {manifest.isPending ? (
+            <CellSkeleton rows={4} side={false} />
+          ) : manifest.isError ? (
+            <ErrorState error={manifest.error} onRetry={manifest.refetch} />
+          ) : (
+            <div className="card">
+              <pre className="code-block">{JSON.stringify(manifest.data.manifest, null, 2)}</pre>
             </div>
           )}
-          <div className="kv">
-            <dt>{t.plugins.capabilities}</dt>
-            <dd>{t.common.list(p.capabilities) || t.plugins.none}</dd>
-          </div>
-          <div className="kv">
-            <dt>{t.plugins.instances}</dt>
-            <dd className="num">{p.instances}</dd>
-          </div>
-          <div className="kv">
-            <dt>{t.plugins.autoUpdate}</dt>
-            <dd>{p.updatable ? t.plugins.supported : t.plugins.noUpdateDeclared}</dd>
-          </div>
-          <div className="kv">
-            <dt>{t.plugins.file}</dt>
-            <dd className="mono selectable">{p.path}</dd>
-          </div>
-        </dl>
+        </>
       )}
-      <h2 className="section-title">Manifest</h2>
-      {manifest.isPending ? (
-        <CellSkeleton rows={4} side={false} />
-      ) : manifest.isError ? (
-        <ErrorState error={manifest.error} onRetry={manifest.refetch} />
-      ) : (
-        <div className="card">
-          <pre className="code-block">{JSON.stringify(manifest.data.manifest, null, 2)}</pre>
-        </div>
+      {p && !p.default && (
+        <button
+          className="btn danger"
+          style={{ marginTop: 24 }}
+          disabled={busy}
+          onClick={async () => {
+            if (await confirmDialog(t.plugins.confirmUninstall(p.display_name))) uninstall.mutate()
+          }}
+        >
+          {uninstall.isPending ? <span className="spinner" /> : <Icon name="trash" size={18} />}
+          {t.plugins.uninstall}
+        </button>
       )}
     </div>
   )

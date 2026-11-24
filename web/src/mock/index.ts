@@ -278,8 +278,9 @@ export async function handle(method: string, url: string, body: unknown): Promis
     case 'GET /admin/plugins':
       return {
         plugins: [
-          { name: 'netease', display_name: '网易云音乐', version: 'v1.4.1', build: 'a1b2c3d 2026-10-28 09:12:44', capabilities: ['provider', 'auth', 'recognize'], instances: 2, default: true, updatable: true, path: 'plugins/netease.wasm.gz', auth: authOK ? 'ok' : 'expired' },
-          { name: 'qqmusic', display_name: 'QQ音乐', version: 'v0.3.0', build: '', capabilities: ['provider'], instances: 2, default: false, updatable: false, path: 'plugins/qqmusic.wasm', auth: 'none' },
+          { name: 'netease', display_name: '网易云音乐', version: 'v1.4.1', build: 'a1b2c3d 2026-10-28 09:12:44', capabilities: ['provider', 'auth', 'recognize'], instances: 2, default: true, enabled: true, updatable: true, path: 'plugins/netease.wasm.gz', auth: authOK ? 'ok' : 'expired' },
+          { name: 'qqmusic', display_name: 'QQ音乐', version: 'v0.3.0', build: '', capabilities: ['provider'], instances: 2, default: false, enabled: true, updatable: false, path: 'plugins/qqmusic.wasm', auth: 'none' },
+          { name: 'spotify', display_name: 'spotify', version: '', build: '', capabilities: [], instances: 0, default: false, enabled: false, updatable: false, path: 'plugins/spotify.wasm.gz', auth: 'none' },
         ],
         rollbacks: params.get('rollback') === '1' ? [{ name: 'netease', display_name: '网易云音乐', version: 'v1.4.1（2026-10-28 09:12:44）', error: 'manifest: abi version 3 not supported' }] : [],
         updating: false,
@@ -290,6 +291,9 @@ export async function handle(method: string, url: string, body: unknown): Promis
     case 'POST /admin/plugins/update':
       await wait(1200)
       return { results: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], reloading: true }
+    case 'POST /admin/plugins/install':
+      await wait(1200)
+      return {}
     case 'GET /admin/config':
       return {
         path: 'config.toml',
@@ -309,7 +313,6 @@ export async function handle(method: string, url: string, body: unknown): Promis
           ] },
           { name: 'plugins', items: [
             { key: 'dir', value: './plugins', secret: false, set: false },
-            { key: 'enabled', value: '[]', secret: false, set: false },
             { key: 'default', value: 'netease', secret: false, set: false },
             { key: 'instances', value: '2', secret: false, set: false },
             { key: 'call_timeout', value: '30s', secret: false, set: false },
@@ -317,6 +320,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
             { key: 'update_cron', value: '0 4 * * *', secret: false, set: false },
           ] },
           { name: 'plugins.netease', items: [
+            { key: 'enabled', value: 'true', secret: false, set: false },
             { key: 'level', value: 'hires', secret: false, set: false },
             { key: 'music_u', value: '', secret: true, set: true },
           ] },
@@ -378,6 +382,10 @@ export async function handle(method: string, url: string, body: unknown): Promis
       updated_at: song.cached_at + 86400,
       requests: 17,
     } satisfies T.CacheDetail
+  }
+  if (/^(POST \/admin\/plugins\/[^/]+\/enabled|DELETE \/admin\/plugins\/[^/]+)$/.test(route)) {
+    await wait(600)
+    return {}
   }
   const manifest = route.match(/^GET \/admin\/plugins\/([^/]+)\/manifest$/)
   if (manifest) {
