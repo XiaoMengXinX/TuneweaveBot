@@ -161,11 +161,10 @@ func handle(input, blob []byte) (out []byte) {
 	}
 	data, err := registered.dispatch(req.Action, req.Payload, blob)
 	if err != nil {
-		code := CodeInternal
 		if pluginErr, ok := errors.AsType[*Error](err); ok {
-			code = pluginErr.Code
+			return failure(pluginErr.Code, pluginErr.Message)
 		}
-		return failure(code, err.Error())
+		return failure(CodeInternal, err.Error())
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
