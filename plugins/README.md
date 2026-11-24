@@ -105,11 +105,14 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 
 每个插件有一个常驻实例池，大小取 `[plugins.<name>] instances`（未设置时用
 `[plugins] instances`，默认 2），再以 manifest 的 `resources.instances` 为上限，最多 16。
+单个实例的内存上限取 `[plugins.<name>] memory_mb`，未设置时用 `[plugins] memory_mb`（默认 128）。
 
 `provider.resolve` 与 `recognizer.recognize` 是重任务，不占用常驻池：每次调用都新建一个
 临时实例（执行 `init` 后调用），结束即销毁。全局同时进行的重任务数受 `[download]
 concurrency` 限制。这样下载再多也不会挡住搜索、翻页等轻量调用，重任务的峰值内存也随
-实例销毁归还。宿主对实例做如下保证：
+实例销毁归还。wasm 线性内存只增不减，所以常驻实例的内存超过上限的一半时，宿主在调用结束后
+把它换成新实例（同样先执行 `init`）。宿主给实例设置 `GOMEMLIMIT` 为上限的四分之三，插件里的
+Go runtime 会在接近上限前加紧回收；超出上限的分配会使实例崩溃并被替换。宿主对实例做如下保证：
 
 - **并发**：同一池内的实例并行处理不同调用；池满时调用方排队。
 - **自愈**：实例 panic、trap、超时或 OOM 时，宿主丢弃该实例并重建，重建时会重新
@@ -275,7 +278,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 字段：`key`（`^[a-z0-9][a-z0-9_]*$`）、`type`（`string`/`int`/`bool`）、
 `default`（可选，类型须与 `type` 一致）、`comment`（可选注释）、`secret`
-（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`instances`、`proxy` 由宿主
+（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`instances`、`memory_mb`、`proxy` 由宿主
 解释，不能用作配置项的 `key`。宿主不校验配置项的业务语义，那是插件在 `Init` 里的事
 （例如音质枚举、降级逻辑）。插件用 `c.Config(&cfg)` 读取自己的配置段。
 
@@ -336,7 +339,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | 方法 | 说明 |
 | --- | --- |
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
-| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`instances`/`proxy`） |
+| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`instances`/`memory_mb`/`proxy`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
 | `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
 | `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |

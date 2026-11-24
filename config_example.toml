@@ -20,7 +20,7 @@ dir = "./plugins"                # 插件目录，支持 .wasm 与 .wasm.gz；�
 default = "netease"              # 默认 provider，/music、/search、/login 未指定时使用
 instances = 2                    # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖
 call_timeout = "30s"             # 单次插件调用超时
-memory_mb = 128                  # 单个插件实例内存上限
+memory_mb = 128                  # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖
 http_max_bytes = 16777216        # 插件单次 HTTP 响应大小上限
 allow_private_networks = false   # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）
 proxy = ""                       # 所有插件 HTTP 及宿主下载共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件的接口请求另设代理
@@ -30,7 +30,7 @@ fs_dir = ""                      # 只读挂进沙箱的宿主目录；插件按
 update_cron = "0 4 * * *"        # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭；也可用 /checkupdate 手动检查
 
 # 每个插件一个独立配置段 [plugins.<插件名>]（插件名是文件名去掉 .wasm / .wasm.gz）。
-# enabled、instances、proxy 由宿主解释，其余键原样传给该插件。
+# enabled、instances、memory_mb、proxy 由宿主解释，其余键原样传给该插件。
 [plugins.netease]
 enabled = true                   # 是否加载该插件；也可在面板的插件页切换
 proxy = ""                       # 该插件接口请求（含扫码登录、识曲）单独使用的代理，格式同上，留空沿用 [plugins] proxy；音频下载不经过它

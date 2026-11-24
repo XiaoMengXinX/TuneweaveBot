@@ -35,7 +35,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("default = \"\"                             # 默认 provider，/music、/search、/login 未指定时使用\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
 	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
-	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限\n", d.Plugins.MemoryMB)
+	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)
 	fmt.Fprintf(&b, "http_max_bytes = %d              # 插件单次 HTTP 响应大小上限\n", d.Plugins.HTTPMaxBytes)
 	b.WriteString("allow_private_networks = false          # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）\n")
 	b.WriteString("proxy = \"\"                               # 所有插件 HTTP 及宿主下载共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件的接口请求另设代理\n")

@@ -509,6 +509,7 @@ enabled = false
 func TestPluginSettingsInvalid(t *testing.T) {
 	for _, line := range []string{
 		"instances = 0", "instances = -1", `instances = "2"`,
+		"memory_mb = 0", `memory_mb = "64"`,
 		`enabled = "yes"`,
 		"proxy = 1", `proxy = "ftp://127.0.0.1:21"`,
 	} {

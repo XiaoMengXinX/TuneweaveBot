@@ -113,6 +113,7 @@ type PluginsConfig struct {
 type PluginSettings struct {
 	Disabled  bool     // enabled = false
 	Instances int      // 覆盖 [plugins] instances，0 表示未设置
+	MemoryMB  int      // 覆盖 [plugins] memory_mb，0 表示未设置
 	Proxy     *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
 }
 
@@ -275,6 +276,13 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 				return nil, fmt.Errorf("配置项 [plugins.%s] instances 必须为正整数", name)
 			}
 			settings.Instances = int(n)
+		}
+		if raw, ok := section["memory_mb"]; ok {
+			n, ok := raw.(int64)
+			if !ok || n <= 0 {
+				return nil, fmt.Errorf("配置项 [plugins.%s] memory_mb 必须为正整数", name)
+			}
+			settings.MemoryMB = int(n)
 		}
 		if raw, ok := section["proxy"]; ok {
 			proxy, ok := raw.(string)

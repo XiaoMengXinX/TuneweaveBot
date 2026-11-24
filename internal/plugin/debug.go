@@ -15,7 +15,6 @@ func Call(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *logrus.L
 	if err != nil {
 		return nil, err
 	}
-	defer runtime.Close(ctx)
 	p, err := runtime.loadPlugin(ctx, wasmPath, Settings{Instances: 1, Config: config})
 	if err != nil {
 		return nil, err

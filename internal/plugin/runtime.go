@@ -31,7 +31,7 @@ import (
 
 type RuntimeConfig struct {
 	CallTimeout          time.Duration
-	MemoryMB             int
+	MemoryMB             int // 单个实例的内存上限，插件可在 Settings 中另设
 	HTTPMaxBytes         int64
 	AllowPrivateNetworks bool
 	Instances            int    // 常驻实例池大小，只处理轻量调用
@@ -69,7 +69,6 @@ func (c RuntimeConfig) withDefaults() RuntimeConfig {
 }
 
 type Runtime struct {
-	rt         wazero.Runtime
 	cfg        RuntimeConfig
 	states     sync.Map // module name -> *instanceState
 	store      *store.Store
@@ -94,31 +93,34 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 			return nil, fmt.Errorf("重置插件临时目录 %q 失败: %w", dir, err)
 		}
 	}
-	rtCfg := wazero.NewRuntimeConfig().
-		WithCloseOnContextDone(true).
-		WithMemoryLimitPages(uint32(cfg.MemoryMB) * 16) // 1 page = 64KiB
-	rt := wazero.NewRuntimeWithConfig(ctx, rtCfg)
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
-		_ = rt.Close(ctx)
-		return nil, err
-	}
-	r := &Runtime{
-		rt:         rt,
+	return &Runtime{
 		cfg:        cfg,
 		store:      st,
 		log:        log,
 		httpClient: pluginHTTPClient(httpClient, cfg.AllowPrivateNetworks),
 		downloader: fetch.New(cfg.ScratchDir, cfg.CallTimeout, 1),
 		tasks:      semaphore.NewWeighted(int64(cfg.MaxTasks)),
+	}, nil
+}
+
+// newEngine 建立一个带 WASI 与 host 模块的 wazero 运行时。内存上限是运行时级的设置，
+// 所以每个插件各用一个，上限才能按插件区分。
+func (r *Runtime) newEngine(ctx context.Context, memoryMB int) (wazero.Runtime, error) {
+	engine := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
+		WithCloseOnContextDone(true).
+		WithMemoryLimitPages(uint32(memoryMB)*16)) // 1 page = 64KiB
+	if _, err := wasi_snapshot_preview1.Instantiate(ctx, engine); err != nil {
+		_ = engine.Close(ctx)
+		return nil, err
 	}
-	if _, err := rt.NewHostModuleBuilder("host").
+	if _, err := engine.NewHostModuleBuilder("host").
 		NewFunctionBuilder().WithFunc(r.hostCall).Export("call").
 		NewFunctionBuilder().WithFunc(r.hostRead).Export("read").
 		Instantiate(ctx); err != nil {
-		_ = rt.Close(ctx)
+		_ = engine.Close(ctx)
 		return nil, err
 	}
-	return r, nil
+	return engine, nil
 }
 
 func pluginHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
@@ -160,10 +162,6 @@ func hostCallClient(transport *http.Transport) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
-}
-
-func (r *Runtime) Close(ctx context.Context) error {
-	return r.rt.Close(ctx)
 }
 
 type instance struct {
@@ -287,7 +285,9 @@ type Plugin struct {
 	runtime      *Runtime
 	manifest     Manifest
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
+	engine       wazero.Runtime
 	compiled     wazero.CompiledModule
+	memoryMB     int // 单个实例的内存上限
 	config       json.RawMessage
 	httpClient   *http.Client // http.request 用，设置了插件代理时与 Runtime 的不同
 	allowedHosts []string
@@ -317,22 +317,24 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	if err != nil {
 		return nil, err
 	}
-	compiled, err := r.rt.CompileModule(ctx, wasm)
-	if err != nil {
-		return nil, fmt.Errorf("编译插件 %s 失败: %w", wasmPath, err)
-	}
 	config := settings.Config
 	if len(config) == 0 {
 		config = json.RawMessage(`{}`)
 	}
-	p := &Plugin{runtime: r, compiled: compiled, config: config, path: wasmPath, httpClient: r.httpClient}
+	p := &Plugin{runtime: r, config: config, path: wasmPath, httpClient: r.httpClient, memoryMB: settings.MemoryMB}
+	if p.memoryMB == 0 {
+		p.memoryMB = r.cfg.MemoryMB
+	}
 	if settings.Proxy != nil {
 		p.httpClient = proxiedHTTPClient(settings.Proxy)
+	}
+	if err := p.compile(ctx, wasm); err != nil {
+		return nil, fmt.Errorf("编译插件 %s 失败: %w", wasmPath, err)
 	}
 
 	probe, manifest, err := r.probe(ctx, p, pluginNameHint(wasmPath))
 	if err != nil {
-		_ = compiled.Close(ctx)
+		_ = p.engine.Close(ctx)
 		return nil, err
 	}
 	p.manifest = manifest
@@ -344,7 +346,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 
 	if err := r.initInstance(ctx, probe, ""); err != nil {
 		r.discard(ctx, probe)
-		_ = compiled.Close(ctx)
+		_ = p.engine.Close(ctx)
 		return nil, err
 	}
 
@@ -369,6 +371,21 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 		p.pool <- inst
 	}
 	return p, nil
+}
+
+// compile 建立插件自己的运行时并编译 wasm。
+func (p *Plugin) compile(ctx context.Context, wasm []byte) error {
+	engine, err := p.runtime.newEngine(ctx, p.memoryMB)
+	if err != nil {
+		return err
+	}
+	compiled, err := engine.CompileModule(ctx, wasm)
+	if err != nil {
+		_ = engine.Close(ctx)
+		return err
+	}
+	p.engine, p.compiled = engine, compiled
+	return nil
 }
 
 // instanceCount 以运维配置为准，manifest 的声明只作上限建议，并设硬上限防止耗尽内存。
@@ -410,12 +427,12 @@ func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*insta
 
 // inspect 编译 wasm 并读取其 manifest，用于替换前校验，不保留任何实例。
 func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string) (Manifest, error) {
-	compiled, err := r.rt.CompileModule(ctx, wasm)
-	if err != nil {
+	p := &Plugin{runtime: r, memoryMB: r.cfg.MemoryMB}
+	if err := p.compile(ctx, wasm); err != nil {
 		return Manifest{}, fmt.Errorf("编译插件失败: %w", err)
 	}
-	defer compiled.Close(ctx)
-	inst, manifest, err := r.probe(ctx, &Plugin{runtime: r, compiled: compiled}, nameHint)
+	defer p.engine.Close(ctx)
+	inst, manifest, err := r.probe(ctx, p, nameHint)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -440,10 +457,13 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		allowPrivate: r.cfg.AllowPrivateNetworks,
 	}
 	r.states.Store(name, state)
-	// wazero 默认的时钟与随机源都是固定的假值，插件要靠真实时间判断 token 是否过期
+	// wazero 默认的时钟与随机源都是固定的假值，插件要靠真实时间判断 token 是否过期。
+	// GOMEMLIMIT 让插件里的 Go runtime 在接近实例上限前加紧回收，把余下的四分之一
+	// 留给不归它管理的数据段与栈；超出上限的 memory.grow 会使插件崩溃。
 	modCfg := wazero.NewModuleConfig().
 		WithName(name).
 		WithStartFunctions("_initialize").
+		WithEnv("GOMEMLIMIT", fmt.Sprintf("%dMiB", p.memoryMB*3/4)).
 		WithSysWalltime().
 		WithSysNanotime().
 		WithRandSource(rand.Reader)
@@ -452,7 +472,7 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		fsCfg = fsCfg.WithReadOnlyDirMount(r.cfg.FSDir, "/")
 	}
 	modCfg = modCfg.WithFSConfig(fsCfg)
-	module, err := r.rt.InstantiateModule(ctx, p.compiled, modCfg)
+	module, err := p.engine.InstantiateModule(withMemoryAllocator(ctx), p.compiled, modCfg)
 	if err != nil {
 		r.states.Delete(name)
 		return nil, fmt.Errorf("实例化插件 %s 失败: %w", pluginName, err)
@@ -505,19 +525,30 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 		return err
 	}
 	err = inst.call(callCtx, action, payload, blob, out)
-	if err == nil {
-		p.release(inst)
+	pe, failed := errors.AsType[*pluginError](err)
+	if err == nil || failed {
+		p.recycle(ctx, inst)
+		if failed {
+			return mapError(pe)
+		}
 		return nil
-	}
-
-	if pe, ok := errors.AsType[*pluginError](err); ok {
-		p.release(inst)
-		return mapError(pe)
 	}
 	// 超时、trap 或内存错误：丢弃实例并补一个
 	p.runtime.discard(context.Background(), inst)
 	p.replace(ctx)
 	return err
+}
+
+// recycle 把用完的常驻实例放回池中。wasm 线性内存只增不减，处理过大响应的实例会一直
+// 占着峰值内存，所以超过上限一半时换成新实例。
+func (p *Plugin) recycle(ctx context.Context, inst *instance) {
+	if uint64(inst.module.Memory().Size()) <= uint64(p.memoryMB)<<20/2 {
+		p.release(inst)
+		return
+	}
+	p.runtime.log.WithField("plugin", p.manifest.Name).Debugf("常驻实例内存达到 %dMiB，重建实例", inst.module.Memory().Size()>>20)
+	p.runtime.discard(context.Background(), inst)
+	p.replace(ctx)
 }
 
 // logCall 以 debug 级别记录一次插件调用；临时实例的耗时包含排队等待。
@@ -656,7 +687,7 @@ func (p *Plugin) Close(ctx context.Context) {
 		case inst := <-p.pool:
 			p.runtime.discard(ctx, inst)
 		default:
-			_ = p.compiled.Close(ctx)
+			_ = p.engine.Close(ctx)
 			return
 		}
 	}

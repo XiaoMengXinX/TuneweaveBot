@@ -57,7 +57,7 @@ type Resources struct {
 }
 
 // HostSectionKeys 是 [plugins.<name>] 段中由宿主解释的键，插件不能声明同名配置项。
-var HostSectionKeys = []string{"enabled", "instances", "proxy"}
+var HostSectionKeys = []string{"enabled", "instances", "memory_mb", "proxy"}
 
 const maxPluginCommands = 100
 

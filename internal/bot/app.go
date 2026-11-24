@@ -338,7 +338,7 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 	plugins := make(map[string]plugin.Settings, len(cfg.Plugins.Config))
 	for name, values := range cfg.Plugins.Config {
 		host := cfg.Plugins.Settings[name]
-		settings := plugin.Settings{Disabled: host.Disabled, Instances: host.Instances, Proxy: host.Proxy}
+		settings := plugin.Settings{Disabled: host.Disabled, Instances: host.Instances, MemoryMB: host.MemoryMB, Proxy: host.Proxy}
 		if raw, err := json.Marshal(values); err == nil {
 			settings.Config = raw
 		}

@@ -34,6 +34,7 @@ type Config struct {
 type Settings struct {
 	Disabled  bool
 	Instances int             // 常驻实例数，0 表示使用 Runtime.Instances
+	MemoryMB  int             // 单个实例的内存上限，0 表示使用 Runtime.MemoryMB
 	Proxy     *url.URL        // 只用于该插件 http.request 的代理，nil 表示沿用宿主代理
 	Config    json.RawMessage // 传给插件的配置
 }
@@ -75,7 +76,7 @@ func Load(ctx context.Context, cfg Config, st *store.Store, log *logrus.Logger, 
 	}
 	m := &Manager{runtime: runtime, plugins: make(map[string]*Plugin)}
 	if err := m.load(ctx, cfg); err != nil {
-		_ = runtime.Close(context.Background())
+		m.Close(context.Background())
 		return nil, err
 	}
 	return m, nil
@@ -396,5 +397,4 @@ func (m *Manager) Close(ctx context.Context) {
 	for _, name := range m.order {
 		m.plugins[name].Close(ctx)
 	}
-	_ = m.runtime.Close(ctx)
 }
