@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"path"
 	"strconv"
@@ -170,9 +169,7 @@ func trackFromSong(ref pluginsdk.Ref, song types.SongDetailData, urlData types.S
 	if len(urlData.Data) != 0 {
 		url = urlData.Data[0]
 	}
-	if payload, err := json.Marshal(marker.CreateMarker(song, url)); err == nil {
-		track.TagPayload = payload
-	}
+	track.TagPayload = marker.CreateMarker(song, url)
 	if len(urlData.Data) == 0 || urlData.Data[0].Url == "" {
 		code, fee := urlData.Code, 0
 		if len(urlData.Data) != 0 {

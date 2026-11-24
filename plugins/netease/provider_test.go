@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	marker "github.com/XiaoMengXinX/163KeyMarker"
+
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
@@ -96,8 +98,8 @@ func TestResolve(t *testing.T) {
 	if track.Download.HostReplace["m8."] != "m7." || !track.Download.ForceHTTPS {
 		t.Errorf("download policy = %+v", track.Download)
 	}
-	if track.TagPayload == nil {
-		t.Error("missing tag payload")
+	if payload, ok := track.TagPayload.(marker.MarkerData); !ok || payload.MusicId != 123 {
+		t.Errorf("tag payload = %#v", track.TagPayload)
 	}
 }
 
