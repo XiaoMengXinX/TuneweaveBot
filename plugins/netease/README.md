@@ -27,7 +27,7 @@ proxy = ""         # 网易云接口请求单独使用的代理，留空沿用 [
 - `level`：`standard`/`higher`/`lossless`/`hires`/`jyeffect`（高清环绕声）/`sky`（沉浸环绕声）/
   `jymaster`（超清母带）。账号无权限的音质自动降级。
 - `proxy`：由宿主解释，支持 `http`/`https`/`socks5`/`socks5h`，如 `socks5://127.0.0.1:1080`。
-  点歌、搜索、歌词、扫码登录与识曲的接口请求都经过它，音频下载仍走 `[plugins] proxy`。
+  点歌、搜索、歌词、扫码登录与识曲的接口请求都经过它，音频下载不经过代理。
 
 ## 登录
 

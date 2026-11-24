@@ -79,8 +79,8 @@ level = "hires"            # 优先音质，无权限时自动降级
 ```
 
 每个插件段里的 `enabled`、`instances`、`memory_mb`、`proxy` 由 bot 解释，其余键原样传给插件：`enabled = false`
-停用该插件；`instances` 与 `memory_mb` 覆盖 `[plugins]` 中的同名设置；`proxy` 让该插件的接口请求单独走一个代理（如 `socks5://127.0.0.1:1080`），音频下载仍用
-`[plugins] proxy`。
+停用该插件；`instances` 与 `memory_mb` 覆盖 `[plugins]` 中的同名设置；`proxy` 让该插件的接口请求单独走一个代理（如 `socks5://127.0.0.1:1080`）。代理只用于插件的接口请求，
+音频与封面下载不经过它。
 
 - 完整配置项及说明见 `config_example.toml`，或用 `./TuneweaveBot gen-config` 按已装插件生成
 - 环境变量可覆盖 `[bot]`、`[webapp]`、`[plugins]`、`[database]`、`[download]`、`[log]` 的配置项，格式为
