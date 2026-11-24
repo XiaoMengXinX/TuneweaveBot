@@ -54,8 +54,9 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) models.InlineQu
 		canonical = resolved
 	}
 
-	songInfo, cached := a.store.GetByRef(canonical.Provider, canonical.ID)
-	if chatID := a.cacheChat.Load(); !cached && chatID != 0 && a.auth.Available(canonical.Provider) {
+	// 没有 file_id 的记录只有元数据，同样需要下载
+	songInfo, _ := a.store.GetByRef(canonical.Provider, canonical.ID)
+	if chatID := a.cacheChat.Load(); songInfo.FileID == "" && chatID != 0 && a.auth.Available(canonical.Provider) {
 		var err error
 		// display 也用规范歌曲，让发送的按钮与缓存链接一致（均指向规范歌曲）
 		if songInfo, err = a.cacheMusic(ctx, canonical, canonical, nil, m, chatID); err != nil {

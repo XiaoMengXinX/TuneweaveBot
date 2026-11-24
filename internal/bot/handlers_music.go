@@ -405,11 +405,6 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 		if err := fetch.ValidateURL(coverURL, allowPrivate); err != nil {
 			a.log.Errorln(err)
 			coverURL = ""
-		} else if picRes, err := a.http.Head(coverURL); err == nil {
-			_ = picRes.Body.Close()
-			songInfo.PicSize = int(picRes.ContentLength)
-		} else {
-			a.log.Errorln(err)
 		}
 	}
 
@@ -513,14 +508,15 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 	// 只有成功裁剪出的封面才嵌入，避免把损坏/过小的图片喂给标签库导致 panic
 	var musicPic string
 	if resizePicPath != "" {
-		if picStat, err := os.Stat(picPath); err == nil && picStat.Size() > 2*1024*1024 {
-			musicPic = resizePicPath
-			if embStat, err := os.Stat(resizePicPath); err == nil {
-				songInfo.EmbPicSize = int(embStat.Size())
+		musicPic = picPath
+		if picStat, err := os.Stat(picPath); err == nil {
+			songInfo.PicSize = int(picStat.Size())
+			if picStat.Size() > 2*1024*1024 {
+				musicPic = resizePicPath
 			}
-		} else {
-			musicPic = picPath
-			songInfo.EmbPicSize = songInfo.PicSize
+		}
+		if embStat, err := os.Stat(musicPic); err == nil {
+			songInfo.EmbPicSize = int(embStat.Size())
 		}
 	}
 
@@ -754,15 +750,7 @@ func (a *App) sendMusic(ctx context.Context, songInfo store.SongInfo, track *pro
 		}()
 		return a.sendAudioFile(ctx, params, musicPath, picPath, progress)
 	}
-	params.Audio = &models.InputFileString{Data: songInfo.FileID}
 	// Telegram 不接受以 file_id 复用缩略图，重发缓存歌曲时忽略 ThumbFileID
-	if picPath != "" {
-		picFile, err := os.Open(picPath)
-		if err != nil {
-			return nil, err
-		}
-		defer picFile.Close()
-		params.Thumbnail = &models.InputFileUpload{Filename: filepath.Base(picPath), Data: picFile}
-	}
+	params.Audio = &models.InputFileString{Data: songInfo.FileID}
 	return a.tg.SendAudio(ctx, params)
 }

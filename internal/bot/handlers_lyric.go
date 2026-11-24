@@ -100,6 +100,7 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 	if _, err := a.tg.SendDocument(ctx, params); err != nil {
 		a.log.Errorln(err)
+		sendFailed()
 		return
 	}
 	if err := a.deleteMessage(ctx, msgResult.Chat.ID, msgResult.ID); err != nil {

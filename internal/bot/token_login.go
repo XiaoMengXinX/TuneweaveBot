@@ -32,9 +32,9 @@ func (a *App) waitToken(ctx context.Context, chatID int64, promptID int) (string
 	}
 }
 
-// captureToken 若消息是对某个 token 提示的回复，则投递 token 并删除该消息，返回是否已捕获。
+// captureToken 若消息是管理员对某个 token 提示的回复，则投递 token 并删除该消息，返回是否已捕获。
 func (a *App) captureToken(ctx context.Context, m *models.Message) bool {
-	if m.ReplyToMessage == nil {
+	if m.ReplyToMessage == nil || m.From == nil || !a.isAdmin(m.From.ID) {
 		return false
 	}
 	key := surfaceKey{m.Chat.ID, m.ReplyToMessage.ID}
