@@ -1,10 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 )
@@ -110,5 +112,9 @@ func atomicWrite(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	// Docker 把配置按单个文件挂载时它是挂载点，rename 覆盖会得到 EBUSY，只能原地写入
+	if err := os.Rename(tmpName, path); !errors.Is(err, syscall.EBUSY) {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }

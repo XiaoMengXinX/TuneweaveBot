@@ -207,3 +207,24 @@ func TestSetPluginEnabled(t *testing.T) {
 		t.Errorf("config = %q, want %q", got, want)
 	}
 }
+
+// 带转义引号和空格的值再次写入时替换原行，缺键时插在段首。
+func TestUpdatePluginValueQuoted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[plugins.demo]\nlevel = 1\n\n# 下一段\n[download]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{`{"a": "b"}`, `{"a": "c"}`} {
+		if err := UpdatePluginValue(path, "demo", "token", value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[plugins.demo]\ntoken = \"{\\\"a\\\": \\\"c\\\"}\"\nlevel = 1\n\n# 下一段\n[download]\n"
+	if string(got) != want {
+		t.Errorf("config = %q, want %q", got, want)
+	}
+}

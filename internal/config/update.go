@@ -16,7 +16,7 @@ var (
 
 // keyLine 匹配 [plugins.<section>] 段内指定键的赋值行，保留行尾注释。
 func keyLine(key string) *regexp.Regexp {
-	return regexp.MustCompile(`^(\s*` + regexp.QuoteMeta(key) + `\s*=\s*)('[^']*'|"[^"]*"|\S*)(\s*(?:#.*)?)$`)
+	return regexp.MustCompile(`^(\s*` + regexp.QuoteMeta(key) + `\s*=\s*)('[^']*'|"(?:[^"\\]|\\.)*"|\S*)(\s*(?:#.*)?)$`)
 }
 
 // UpdatePluginValue 修改 [plugins.<section>] 段内的某个字符串键。
@@ -29,7 +29,7 @@ func SetPluginEnabled(path, name string, enabled bool) error {
 	return updatePluginLiteral(path, name, "enabled", strconv.FormatBool(enabled))
 }
 
-// updatePluginLiteral 把 [plugins.<section>] 段内的键设为给定的 TOML 字面量，缺段或缺键时补齐，
+// updatePluginLiteral 把 [plugins.<section>] 段内的键设为给定的 TOML 字面量，缺键时插到段首，缺段时新建，
 // 其余行（含注释）原样保留，原子写入。
 func updatePluginLiteral(path, section, key, literal string) error {
 	data, err := os.ReadFile(path)
@@ -44,9 +44,7 @@ func updatePluginLiteral(path, section, key, literal string) error {
 	for i, line := range lines {
 		if m := sectionLine.FindStringSubmatch(line); m != nil {
 			if inSection {
-				// 离开目标段仍未找到键：在段尾前插入
-				lines = slices.Insert(lines, i, key+" = "+literal)
-				return atomicWrite(path, []byte(strings.Join(lines, "\n")))
+				break
 			}
 			inSection = m[1] == target
 			if inSection {
