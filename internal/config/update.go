@@ -19,9 +19,19 @@ func keyLine(key string) *regexp.Regexp {
 	return regexp.MustCompile(`^(\s*` + regexp.QuoteMeta(key) + `\s*=\s*)('[^']*'|"[^"]*"|\S*)(\s*(?:#.*)?)$`)
 }
 
-// UpdatePluginValue 修改 [plugins.<section>] 段内的某个字符串键，缺段或缺键时补齐，
-// 其余行（含注释）原样保留，原子写入。
+// UpdatePluginValue 修改 [plugins.<section>] 段内的某个字符串键。
 func UpdatePluginValue(path, section, key, value string) error {
+	return updatePluginLiteral(path, section, key, strconv.Quote(value))
+}
+
+// SetPluginEnabled 修改 [plugins.<name>] 的 enabled。
+func SetPluginEnabled(path, name string, enabled bool) error {
+	return updatePluginLiteral(path, name, "enabled", strconv.FormatBool(enabled))
+}
+
+// updatePluginLiteral 把 [plugins.<section>] 段内的键设为给定的 TOML 字面量，缺段或缺键时补齐，
+// 其余行（含注释）原样保留，原子写入。
+func updatePluginLiteral(path, section, key, literal string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -35,7 +45,7 @@ func UpdatePluginValue(path, section, key, value string) error {
 		if m := sectionLine.FindStringSubmatch(line); m != nil {
 			if inSection {
 				// 离开目标段仍未找到键：在段尾前插入
-				lines = slices.Insert(lines, i, key+" = "+strconv.Quote(value))
+				lines = slices.Insert(lines, i, key+" = "+literal)
 				return atomicWrite(path, []byte(strings.Join(lines, "\n")))
 			}
 			inSection = m[1] == target
@@ -48,15 +58,15 @@ func UpdatePluginValue(path, section, key, value string) error {
 			continue
 		}
 		if m := kv.FindStringSubmatch(line); m != nil {
-			lines[i] = m[1] + strconv.Quote(value) + m[3]
+			lines[i] = m[1] + literal + m[3]
 			return atomicWrite(path, []byte(strings.Join(lines, "\n")))
 		}
 	}
 	if sectionLineIdx >= 0 {
-		lines = slices.Insert(lines, sectionLineIdx+1, key+" = "+strconv.Quote(value))
+		lines = slices.Insert(lines, sectionLineIdx+1, key+" = "+literal)
 		return atomicWrite(path, []byte(strings.Join(lines, "\n")))
 	}
-	lines = append(lines, "", "[plugins."+section+"]", key+" = "+strconv.Quote(value))
+	lines = append(lines, "", "[plugins."+section+"]", key+" = "+literal)
 	return atomicWrite(path, []byte(strings.Join(lines, "\n")))
 }
 

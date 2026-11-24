@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,12 +24,24 @@ import (
 
 type Config struct {
 	Dir     string
-	Enabled []string
 	Default string
 	Runtime RuntimeConfig
-	Configs map[string]json.RawMessage
-	// Instances 是按插件名覆盖的实例数，未设置的插件使用 Runtime.Instances
-	Instances map[string]int
+	// Plugins 以插件文件名（去掉 .wasm/.wasm.gz）为键，对应配置段 [plugins.<name>]
+	Plugins map[string]Settings
+}
+
+// Settings 是一个插件的加载设置。
+type Settings struct {
+	Disabled  bool
+	Instances int             // 常驻实例数，0 表示使用 Runtime.Instances
+	Proxy     *url.URL        // 只用于该插件 http.request 的代理，nil 表示沿用宿主代理
+	Config    json.RawMessage // 传给插件的配置
+}
+
+// File 是插件目录中的一个插件文件。
+type File struct {
+	Name string // 文件名去掉 .wasm/.wasm.gz
+	Path string
 }
 
 // Rollback 记录一次更新后加载失败、已回滚到备份版本的插件。
@@ -44,6 +57,7 @@ type Manager struct {
 	runtime     *Runtime
 	plugins     map[string]*Plugin
 	order       []string
+	disabled    []File
 	defaultName string
 	registry    *provider.Registry
 	auths       *auth.Manager
@@ -70,24 +84,14 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	enabled := make(map[string]bool, len(cfg.Enabled))
-	for _, name := range cfg.Enabled {
-		enabled[name] = true
-	}
 	for _, path := range files {
 		name, _ := pluginBaseName(filepath.Base(path))
-		if len(enabled) != 0 && !enabled[name] {
+		settings := cfg.Plugins[name]
+		if settings.Disabled {
+			m.disabled = append(m.disabled, File{Name: name, Path: path})
 			continue
 		}
-		pluginCfg := cfg.Configs[name]
-		if len(pluginCfg) == 0 {
-			pluginCfg = json.RawMessage(`{}`)
-		}
-		instances := cfg.Instances[name]
-		if instances <= 0 {
-			instances = m.runtime.cfg.Instances
-		}
-		p, err := m.loadWithRollback(ctx, name, path, pluginCfg, instances)
+		p, err := m.loadWithRollback(ctx, name, path, settings)
 		if err != nil {
 			return fmt.Errorf("加载插件 %s 失败: %w", name, err)
 		}
@@ -104,7 +108,7 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		m.runtime.log.Printf("已加载插件 %s v%s (%s) [%s] x%d", p.manifest.Name, p.manifest.Version, build, strings.Join(p.manifest.Capabilities, ", "), cap(p.pool))
 	}
 	if len(m.order) == 0 {
-		return fmt.Errorf("插件目录 %s 中没有可加载的 .wasm 插件", cfg.Dir)
+		return fmt.Errorf("插件目录 %s 中没有已启用的 .wasm 插件", cfg.Dir)
 	}
 
 	defaultName := cfg.Default
@@ -257,6 +261,9 @@ func isMediaToken(token string) bool {
 
 func (m *Manager) DefaultName() string { return m.defaultName }
 
+// Disabled 返回目录中存在但被配置停用的插件文件。
+func (m *Manager) Disabled() []File { return m.disabled }
+
 // PluginCommand 是插件声明的命令及其所属插件。
 type PluginCommand struct {
 	Plugin  string
@@ -358,8 +365,8 @@ func (m *Manager) Rollbacks() []Rollback {
 
 // loadWithRollback 加载插件；失败且存在更新前的备份时，恢复备份再加载一次。
 // 新版本加载成功后删除备份。
-func (m *Manager) loadWithRollback(ctx context.Context, name, path string, config json.RawMessage, instances int) (*Plugin, error) {
-	p, err := m.runtime.loadPlugin(ctx, path, config, instances)
+func (m *Manager) loadWithRollback(ctx context.Context, name, path string, settings Settings) (*Plugin, error) {
+	p, err := m.runtime.loadPlugin(ctx, path, settings)
 	backup := backupPath(path)
 	if err == nil {
 		if rmErr := os.Remove(backup); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -374,7 +381,7 @@ func (m *Manager) loadWithRollback(ctx context.Context, name, path string, confi
 		return nil, errors.Join(err, fmt.Errorf("回滚失败: %w", renameErr))
 	}
 	m.runtime.log.Errorf("插件 %s 更新后加载失败，已回滚到更新前的版本: %v", name, err)
-	p, retryErr := m.runtime.loadPlugin(ctx, path, config, instances)
+	p, retryErr := m.runtime.loadPlugin(ctx, path, settings)
 	if retryErr != nil {
 		return nil, errors.Join(err, fmt.Errorf("回滚后仍加载失败: %w", retryErr))
 	}

@@ -40,10 +40,22 @@ func TestExamplePlugin(t *testing.T) {
 	defer st.Close()
 	log := logrus.New()
 	log.SetLevel(logrus.PanicLevel)
+	// 同一份 wasm 再放一个停用的副本：停用的插件不加载，只按文件列出
+	data, err := os.ReadFile(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spare := filepath.Join(dir, "spare.wasm")
+	if err := os.WriteFile(spare, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	m, err := Load(context.Background(), Config{
 		Dir:     dir,
 		Default: "example",
-		Configs: map[string]json.RawMessage{"example": json.RawMessage(`{"audio_url_template":"https://example.com/audio/{id}.mp3"}`)},
+		Plugins: map[string]Settings{
+			"example": {Config: json.RawMessage(`{"audio_url_template":"https://example.com/audio/{id}.mp3"}`)},
+			"spare":   {Disabled: true},
+		},
 	}, st, log, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +65,9 @@ func TestExamplePlugin(t *testing.T) {
 	info := m.Info()
 	if len(info) != 1 || info[0].Name != "example" || info[0].DisplayName != "示例音乐" {
 		t.Fatalf("info = %+v", info)
+	}
+	if disabled := m.Disabled(); len(disabled) != 1 || disabled[0] != (File{Name: "spare", Path: spare}) {
+		t.Fatalf("disabled = %+v", disabled)
 	}
 	commands := m.Commands()
 	if len(commands) != 1 || commands[0].Plugin != "example" || commands[0].Command.Name != "example" {

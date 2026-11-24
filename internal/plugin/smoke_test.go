@@ -45,7 +45,7 @@ func TestSmokeNeteaseWasm(t *testing.T) {
 	m, err := Load(context.Background(), Config{
 		Dir:     dir,
 		Default: "netease",
-		Configs: map[string]json.RawMessage{"netease": json.RawMessage(`{"level":"hires"}`)},
+		Plugins: map[string]Settings{"netease": {Config: json.RawMessage(`{"level":"hires"}`)}},
 	}, st, log, nil)
 	if err != nil {
 		t.Fatal(err)

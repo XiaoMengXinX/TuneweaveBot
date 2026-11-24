@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -126,5 +127,26 @@ func TestHTTPResponseStream(t *testing.T) {
 	s.endCall()
 	if len(s.streams) != 0 {
 		t.Error("调用结束时应关闭未读完的流")
+	}
+}
+
+// 设置了插件代理时请求全部交给代理，代理在本机也不受内网检查限制。
+func TestProxiedHTTPClient(t *testing.T) {
+	var proxied string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = r.URL.String()
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := proxiedHTTPClient(u).Get("http://api.example.com/song")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if proxied != "http://api.example.com/song" {
+		t.Errorf("proxied = %q", proxied)
 	}
 }

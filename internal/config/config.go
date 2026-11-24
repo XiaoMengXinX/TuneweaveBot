@@ -16,6 +16,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/robfig/cron/v3"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 )
 
 // Duration 时长类型，接受 "60s" 这类格式
@@ -45,11 +47,11 @@ type BotConfig struct {
 }
 
 // proxyURL 校验代理字符串，返回解析结果；空值表示保留默认传输行为。
-func proxyURL(proxy string) (*url.URL, error) {
+func proxyURL(section, proxy string) (*url.URL, error) {
 	if proxy == "" {
 		return nil, nil
 	}
-	invalid := fmt.Errorf("配置项 [plugins] proxy 必须为 http/https/socks5/socks5h 代理 URL，主机名不能为空，端口须为 1..65535，不允许路径、query 或 fragment")
+	invalid := fmt.Errorf("配置项 [%s] proxy 必须为 http/https/socks5/socks5h 代理 URL，主机名不能为空，端口须为 1..65535，不允许路径、query 或 fragment", section)
 	u, err := url.Parse(proxy)
 	if err != nil {
 		return nil, invalid
@@ -92,7 +94,6 @@ type LogConfig struct {
 
 type PluginsConfig struct {
 	Dir                  string   `toml:"dir"`
-	Enabled              []string `toml:"enabled"`
 	Default              string   `toml:"default"`
 	Instances            int      `toml:"instances"`
 	CallTimeout          Duration `toml:"call_timeout"`
@@ -104,13 +105,20 @@ type PluginsConfig struct {
 	UpdateCron           string   `toml:"update_cron"`
 	// Config 保存每个插件的独立配置段 [plugins.<name>]，直接传给对应插件。
 	Config map[string]map[string]any `toml:"-"`
-	// PluginInstances 来自 [plugins.<name>] instances，覆盖全局 instances。
-	PluginInstances map[string]int `toml:"-"`
+	// Settings 保存 [plugins.<name>] 中由宿主解释的键。
+	Settings map[string]PluginSettings `toml:"-"`
+}
+
+// PluginSettings 是 [plugins.<name>] 中由宿主解释、不传给插件的键。
+type PluginSettings struct {
+	Disabled  bool     // enabled = false
+	Instances int      // 覆盖 [plugins] instances，0 表示未设置
+	Proxy     *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
 }
 
 // pluginsHostKeys 是 [plugins] 段中宿主自身的字段名；其余子表都视为插件配置段。
 var pluginsHostKeys = map[string]bool{
-	"dir": true, "enabled": true, "default": true, "instances": true,
+	"dir": true, "default": true, "instances": true,
 	"call_timeout": true, "memory_mb": true, "http_max_bytes": true,
 	"allow_private_networks": true, "proxy": true, "fs_dir": true, "update_cron": true,
 }
@@ -118,7 +126,7 @@ var pluginsHostKeys = map[string]bool{
 // HTTPClient 按 [plugins] proxy 构造插件与宿主共用的 HTTP 客户端；
 // 要求配置已校验，空代理保留默认传输行为。
 func (p PluginsConfig) HTTPClient() (*http.Client, error) {
-	u, err := proxyURL(p.Proxy)
+	u, err := proxyURL("plugins", p.Proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +208,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("解析 %s 失败: %w", path, err)
 	}
 	cfg.Plugins.Config = sections
-	if cfg.Plugins.PluginInstances, err = splitPluginInstances(sections); err != nil {
+	if cfg.Plugins.Settings, err = splitPluginSettings(sections); err != nil {
 		return nil, err
 	}
 	if err := applyEnv(cfg); err != nil {
@@ -230,6 +238,9 @@ func extractPluginSections(data []byte) ([]byte, map[string]map[string]any, erro
 		}
 		sub, ok := raw.(map[string]any)
 		if !ok {
+			if name == "enabled" {
+				return nil, nil, fmt.Errorf("配置项 [plugins] enabled 须删除：插件的启用与停用由各自配置段的 [plugins.<name>] enabled 控制")
+			}
 			return nil, nil, fmt.Errorf("配置段 [plugins.%s] 必须为配置表", name)
 		}
 		// 从严格解码的输入中移除插件子表，避免被 DisallowUnknownFields 拒绝
@@ -246,20 +257,40 @@ func extractPluginSections(data []byte) ([]byte, map[string]map[string]any, erro
 	return stripped, sections, nil
 }
 
-// splitPluginInstances 取出各插件段中由宿主解释的 instances，不传给插件。
-func splitPluginInstances(sections map[string]map[string]any) (map[string]int, error) {
-	out := make(map[string]int)
+// splitPluginSettings 取出各插件段中由宿主解释的键，不传给插件。
+func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginSettings, error) {
+	out := make(map[string]PluginSettings, len(sections))
 	for name, section := range sections {
-		raw, ok := section["instances"]
-		if !ok {
-			continue
+		var settings PluginSettings
+		if raw, ok := section["enabled"]; ok {
+			enabled, ok := raw.(bool)
+			if !ok {
+				return nil, fmt.Errorf("配置项 [plugins.%s] enabled 必须为 true 或 false", name)
+			}
+			settings.Disabled = !enabled
 		}
-		n, ok := raw.(int64)
-		if !ok || n <= 0 {
-			return nil, fmt.Errorf("配置项 [plugins.%s] instances 必须为正整数", name)
+		if raw, ok := section["instances"]; ok {
+			n, ok := raw.(int64)
+			if !ok || n <= 0 {
+				return nil, fmt.Errorf("配置项 [plugins.%s] instances 必须为正整数", name)
+			}
+			settings.Instances = int(n)
 		}
-		out[name] = int(n)
-		delete(section, "instances")
+		if raw, ok := section["proxy"]; ok {
+			proxy, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("配置项 [plugins.%s] proxy 必须为字符串", name)
+			}
+			u, err := proxyURL("plugins."+name, proxy)
+			if err != nil {
+				return nil, err
+			}
+			settings.Proxy = u
+		}
+		for _, key := range plugin.HostSectionKeys {
+			delete(section, key)
+		}
+		out[name] = settings
 	}
 	return out, nil
 }
@@ -286,7 +317,7 @@ func (c *Config) Validate() error {
 	if c.Bot.UploadTimeout <= 0 {
 		return fmt.Errorf("配置项 [bot] upload_timeout 必须为正时长")
 	}
-	if _, err := proxyURL(c.Plugins.Proxy); err != nil {
+	if _, err := proxyURL("plugins", c.Plugins.Proxy); err != nil {
 		return err
 	}
 	for _, id := range c.Bot.Admin {

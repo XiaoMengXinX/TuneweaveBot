@@ -335,15 +335,17 @@ func commandArguments(m *models.Message) string {
 
 // pluginConfig 把 [plugins] 与各 [plugins.<name>] 段转换为插件加载配置。
 func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
-	configs := make(map[string]json.RawMessage, len(cfg.Plugins.Config))
+	plugins := make(map[string]plugin.Settings, len(cfg.Plugins.Config))
 	for name, values := range cfg.Plugins.Config {
+		host := cfg.Plugins.Settings[name]
+		settings := plugin.Settings{Disabled: host.Disabled, Instances: host.Instances, Proxy: host.Proxy}
 		if raw, err := json.Marshal(values); err == nil {
-			configs[name] = raw
+			settings.Config = raw
 		}
+		plugins[name] = settings
 	}
 	return plugin.Config{
 		Dir:     cfg.Plugins.Dir,
-		Enabled: cfg.Plugins.Enabled,
 		Default: cfg.Plugins.Default,
 		Runtime: plugin.RuntimeConfig{
 			CallTimeout:          cfg.Plugins.CallTimeout.D(),
@@ -356,8 +358,7 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 			MediaDir:             filepath.Join(cacheDir, "plugin-media"),
 			ScratchDir:           filepath.Join(cacheDir, "plugin-scratch"),
 		},
-		Configs:   configs,
-		Instances: cfg.Plugins.PluginInstances,
+		Plugins: plugins,
 	}
 }
 

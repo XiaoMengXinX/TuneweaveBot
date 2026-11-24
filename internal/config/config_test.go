@@ -460,7 +460,6 @@ admin = [115414, 1919810]
 
 [plugins]
 dir = "./myplugins"
-enabled = ["netease", "qq"]
 default = "netease"
 instances = 3
 call_timeout = "10s"
@@ -472,25 +471,32 @@ allow_private_networks = true
 music_u = "COOKIE"
 level = "lossless"
 instances = 2
+proxy = "socks5://127.0.0.1:1080"
+
+[plugins.qq]
+enabled = false
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := cfg.Plugins
-	if p.PluginInstances["netease"] != 2 {
-		t.Errorf("netease instances = %d, want 2", p.PluginInstances["netease"])
+	netease := p.Settings["netease"]
+	if netease.Disabled || netease.Instances != 2 || netease.Proxy == nil || netease.Proxy.String() != "socks5://127.0.0.1:1080" {
+		t.Errorf("netease settings = %+v", netease)
 	}
-	if _, ok := p.Config["netease"]["instances"]; ok {
-		t.Error("instances 是宿主键，不应传给插件")
+	if !p.Settings["qq"].Disabled {
+		t.Error("qq 应被停用")
+	}
+	for _, key := range []string{"enabled", "instances", "proxy"} {
+		if _, ok := p.Config["netease"][key]; ok {
+			t.Errorf("%s 是宿主键，不应传给插件", key)
+		}
 	}
 	if p.Dir != "./myplugins" || p.Default != "netease" || p.Instances != 3 || p.MemoryMB != 256 {
 		t.Errorf("plugins = %+v", p)
 	}
 	if p.CallTimeout.D() != 10*time.Second || p.HTTPMaxBytes != 1048576 || !p.AllowPrivateNetworks {
 		t.Errorf("plugins runtime = %+v", p)
-	}
-	if len(p.Enabled) != 2 || p.Enabled[0] != "netease" || p.Enabled[1] != "qq" {
-		t.Errorf("enabled = %v", p.Enabled)
 	}
 	if got := p.Config["netease"]["level"]; got != "lossless" {
 		t.Errorf("netease level = %v", got)
@@ -500,11 +506,25 @@ instances = 2
 	}
 }
 
-func TestPluginInstancesInvalid(t *testing.T) {
-	for _, value := range []string{"0", "-1", `"2"`} {
-		if _, err := Load(writeTemp(t, validTOML+"\n[plugins.netease]\ninstances = "+value+"\n")); err == nil {
-			t.Errorf("instances = %s 应被拒绝", value)
+func TestPluginSettingsInvalid(t *testing.T) {
+	for _, line := range []string{
+		"instances = 0", "instances = -1", `instances = "2"`,
+		`enabled = "yes"`,
+		"proxy = 1", `proxy = "ftp://127.0.0.1:21"`,
+	} {
+		if _, err := Load(writeTemp(t, validTOML+"\n[plugins.demo]\n"+line+"\n")); err == nil {
+			t.Errorf("%s 应被拒绝", line)
 		}
+	}
+	if _, err := Load(writeTemp(t, validTOML+"\n[plugins.demo]\nenabled = false\n")); err != nil {
+		t.Errorf("合法的插件段被拒绝: %v", err)
+	}
+}
+
+func TestPluginsEnabledListRejected(t *testing.T) {
+	_, err := Load(writeTemp(t, validTOML+"\n[plugins]\nenabled = []\n"))
+	if err == nil || !strings.Contains(err.Error(), "[plugins.<name>] enabled") {
+		t.Errorf("err = %v", err)
 	}
 }
 
@@ -542,7 +562,6 @@ count = 7
 
 func TestPluginsEnvOverride(t *testing.T) {
 	t.Setenv("TUNEWEAVE_PLUGINS_DIR", "./envplugins")
-	t.Setenv("TUNEWEAVE_PLUGINS_ENABLED", "netease, qq")
 	t.Setenv("TUNEWEAVE_PLUGINS_CONFIG_NETEASE_LEVEL", "sky")
 	cfg, err := Load(writeTemp(t, validTOML))
 	if err != nil {
@@ -550,9 +569,6 @@ func TestPluginsEnvOverride(t *testing.T) {
 	}
 	if cfg.Plugins.Dir != "./envplugins" {
 		t.Errorf("dir = %q", cfg.Plugins.Dir)
-	}
-	if len(cfg.Plugins.Enabled) != 2 || cfg.Plugins.Enabled[1] != "qq" {
-		t.Errorf("enabled = %v", cfg.Plugins.Enabled)
 	}
 	if _, ok := cfg.Plugins.Config["netease"]["level"]; ok {
 		t.Errorf("插件段不应被环境变量覆盖: %v", cfg.Plugins.Config["netease"])

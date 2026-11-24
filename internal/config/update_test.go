@@ -186,3 +186,24 @@ func TestUpdateCacheChatMissingSection(t *testing.T) {
 		t.Error("缺少 [bot] 应报错")
 	}
 }
+
+func TestSetPluginEnabled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[plugins.netease]\nenabled = true # 是否加载该插件\nlevel = \"hires\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPluginEnabled(path, "netease", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPluginEnabled(path, "spotify", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[plugins.netease]\nenabled = false # 是否加载该插件\nlevel = \"hires\"\n\n\n[plugins.spotify]\nenabled = false"
+	if string(got) != want {
+		t.Errorf("config = %q, want %q", got, want)
+	}
+}

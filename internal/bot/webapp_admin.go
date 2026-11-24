@@ -493,8 +493,13 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 			secret, known := declared[name][key]
 			section.Items = append(section.Items, newConfigItem(key, values[key], secret || !known))
 		}
-		if n, ok := cfg.Plugins.PluginInstances[name]; ok {
-			section.Items = append(section.Items, newConfigItem("instances", n, false))
+		host := cfg.Plugins.Settings[name]
+		section.Items = append(section.Items, newConfigItem("enabled", !host.Disabled, false))
+		if host.Instances > 0 {
+			section.Items = append(section.Items, newConfigItem("instances", host.Instances, false))
+		}
+		if host.Proxy != nil {
+			section.Items = append(section.Items, newConfigItem("proxy", maskProxyUser(host.Proxy), false))
 		}
 		sections = append(sections, section)
 	}
@@ -522,15 +527,23 @@ func hostSection(name string, section any) configSection {
 			out.Items = append(out.Items, newConfigItem(key, value, true))
 			continue
 		case name == "plugins" && key == "proxy":
-			// 代理地址可能带账号密码
-			if u, err := url.Parse(value.(string)); err == nil && u.User != nil {
-				u.User = url.User("***")
-				value = u.String()
+			if u, err := url.Parse(value.(string)); err == nil {
+				value = maskProxyUser(u)
 			}
 		}
 		out.Items = append(out.Items, newConfigItem(key, value, false))
 	}
 	return out
+}
+
+// maskProxyUser 隐去代理地址里可能带的账号密码。
+func maskProxyUser(u *url.URL) string {
+	if u.User == nil {
+		return u.String()
+	}
+	masked := *u
+	masked.User = url.User("***")
+	return masked.String()
 }
 
 func newConfigItem(key string, value any, secret bool) configItem {

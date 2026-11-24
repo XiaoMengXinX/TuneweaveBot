@@ -32,14 +32,13 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 
 	b.WriteString("[plugins]\n")
 	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
-	b.WriteString("enabled = []                            # 要加载的插件名（文件名去掉 .wasm / .wasm.gz）；留空 = 加载目录下全部\n")
 	b.WriteString("default = \"\"                             # 默认 provider，/music、/search、/login 未指定时使用\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
 	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限\n", d.Plugins.MemoryMB)
 	fmt.Fprintf(&b, "http_max_bytes = %d              # 插件单次 HTTP 响应大小上限\n", d.Plugins.HTTPMaxBytes)
 	b.WriteString("allow_private_networks = false          # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）\n")
-	b.WriteString("proxy = \"\"                               # 所有插件 HTTP 及宿主下载共用的代理，留空保留环境代理\n")
+	b.WriteString("proxy = \"\"                               # 所有插件 HTTP 及宿主下载共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件的接口请求另设代理\n")
 	fmt.Fprintf(&b, "update_cron = %s                # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Plugins.UpdateCron))
 
 	for _, s := range schemas {
@@ -48,6 +47,8 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 			fmt.Fprintf(&b, "# %s\n", s.DisplayName)
 		}
 		fmt.Fprintf(&b, "[plugins.%s]\n", s.Name)
+		b.WriteString("enabled = true # 是否加载该插件\n")
+		b.WriteString("proxy = \"\" # 该插件接口请求单独使用的代理（http/https/socks5/socks5h），留空沿用 [plugins] proxy；音频下载不经过它\n")
 		for _, f := range s.Fields {
 			writeField(&b, f)
 		}

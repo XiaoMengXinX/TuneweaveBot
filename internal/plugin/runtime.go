@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,9 +122,27 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 }
 
 func pluginHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           privateNetworkDialer(allowPrivate),
+	transport := pluginTransport(privateNetworkDialer(allowPrivate))
+	transport.Proxy = http.ProxyFromEnvironment
+	if base != nil {
+		if t, ok := base.Transport.(*http.Transport); ok {
+			transport.Proxy = t.Proxy
+		}
+	}
+	return hostCallClient(transport)
+}
+
+// proxiedHTTPClient 让请求全部经运维配置的代理发出。此时宿主只与代理建立连接，
+// 目标地址由代理解析，所以不做内网地址检查，代理本身也可以在本机或内网。
+func proxiedHTTPClient(proxy *url.URL) *http.Client {
+	transport := pluginTransport((&net.Dialer{Timeout: 30 * time.Second}).DialContext)
+	transport.Proxy = http.ProxyURL(proxy)
+	return hostCallClient(transport)
+}
+
+func pluginTransport(dial func(context.Context, string, string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       90 * time.Second,
@@ -130,11 +150,9 @@ func pluginHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
 		ExpectContinueTimeout: time.Second,
 		DisableCompression:    true,
 	}
-	if base != nil {
-		if t, ok := base.Transport.(*http.Transport); ok {
-			transport.Proxy = t.Proxy
-		}
-	}
+}
+
+func hostCallClient(transport *http.Transport) *http.Client {
 	return &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -271,6 +289,7 @@ type Plugin struct {
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
 	compiled     wazero.CompiledModule
 	config       json.RawMessage
+	httpClient   *http.Client // http.request 用，设置了插件代理时与 Runtime 的不同
 	allowedHosts []string
 	mediaCapable bool
 	pool         chan *instance
@@ -293,7 +312,7 @@ func (p *Plugin) setCred(credential string) {
 	p.credMu.Unlock()
 }
 
-func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, config json.RawMessage, instances int) (*Plugin, error) {
+func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Settings) (*Plugin, error) {
 	wasm, err := readPluginFile(wasmPath)
 	if err != nil {
 		return nil, err
@@ -302,7 +321,14 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, config json.R
 	if err != nil {
 		return nil, fmt.Errorf("编译插件 %s 失败: %w", wasmPath, err)
 	}
-	p := &Plugin{runtime: r, compiled: compiled, config: config, path: wasmPath}
+	config := settings.Config
+	if len(config) == 0 {
+		config = json.RawMessage(`{}`)
+	}
+	p := &Plugin{runtime: r, compiled: compiled, config: config, path: wasmPath, httpClient: r.httpClient}
+	if settings.Proxy != nil {
+		p.httpClient = proxiedHTTPClient(settings.Proxy)
+	}
 
 	probe, manifest, err := r.probe(ctx, p, pluginNameHint(wasmPath))
 	if err != nil {
@@ -322,6 +348,10 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, config json.R
 		return nil, err
 	}
 
+	instances := settings.Instances
+	if instances == 0 {
+		instances = r.cfg.Instances
+	}
 	count := instanceCount(instances, manifest.Resources.Instances)
 	p.pool = make(chan *instance, count)
 	p.pool <- probe
@@ -401,7 +431,7 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		kv:           r.store,
 		allowedHosts: hosts,
 		maxHTTPBytes: r.cfg.HTTPMaxBytes,
-		httpClient:   r.httpClient,
+		httpClient:   p.httpClient,
 		log:          r.log,
 		mediaCapable: p.mediaCapable,
 		mediaDir:     r.cfg.MediaDir,
