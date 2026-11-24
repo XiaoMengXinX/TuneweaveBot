@@ -125,6 +125,9 @@ var pluginsHostKeys = map[string]bool{
 	"allow_private_networks": true, "proxy": true, "fs_dir": true, "update_cron": true,
 }
 
+// maxMemoryMB 是 wasm32 线性内存的寻址上限（4GiB）。
+const maxMemoryMB = 4096
+
 // HTTPClient 按 [plugins] proxy 构造插件与宿主共用的 HTTP 客户端；
 // 要求配置已校验，空代理保留默认传输行为。
 func (p PluginsConfig) HTTPClient() (*http.Client, error) {
@@ -288,8 +291,8 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 		}
 		if raw, ok := section["memory_mb"]; ok {
 			n, ok := raw.(int64)
-			if !ok || n <= 0 {
-				return nil, fmt.Errorf("配置项 [plugins.%s] memory_mb 必须为正整数", name)
+			if !ok || n <= 0 || n > maxMemoryMB {
+				return nil, fmt.Errorf("配置项 [plugins.%s] memory_mb 必须在 1 到 %d 之间", name, maxMemoryMB)
 			}
 			settings.MemoryMB = int(n)
 		}
@@ -360,8 +363,8 @@ func (c *Config) Validate() error {
 	if c.Plugins.CallTimeout <= 0 {
 		return fmt.Errorf("配置项 [plugins] call_timeout 必须为正时长")
 	}
-	if c.Plugins.MemoryMB <= 0 {
-		return fmt.Errorf("配置项 [plugins] memory_mb 必须为正整数")
+	if c.Plugins.MemoryMB <= 0 || c.Plugins.MemoryMB > maxMemoryMB {
+		return fmt.Errorf("配置项 [plugins] memory_mb 必须在 1 到 %d 之间", maxMemoryMB)
 	}
 	if c.Plugins.HTTPMaxBytes <= 0 {
 		return fmt.Errorf("配置项 [plugins] http_max_bytes 必须为正整数")

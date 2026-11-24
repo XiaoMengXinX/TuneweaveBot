@@ -7,7 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+// writeMu 串行化对配置文件的读取-修改-写回，面板与 bot 指令可能同时改写。
+var writeMu sync.Mutex
 
 var (
 	sectionLine   = regexp.MustCompile(`^\s*\[\s*([^\[\]\s]+)\s*\]\s*(#.*)?$`)
@@ -32,6 +36,8 @@ func SetPluginEnabled(path, name string, enabled bool) error {
 // updatePluginLiteral 把 [plugins.<section>] 段内的键设为给定的 TOML 字面量，缺键时插到段首，缺段时新建，
 // 其余行（含注释）原样保留，原子写入。
 func updatePluginLiteral(path, section, key, literal string) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -70,6 +76,8 @@ func updatePluginLiteral(path, section, key, literal string) error {
 
 // UpdateCacheChat 修改 [bot] 中的 cache_chat，缺少时插入到段首
 func UpdateCacheChat(path string, chatID int64) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err

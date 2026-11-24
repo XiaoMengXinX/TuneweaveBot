@@ -33,6 +33,8 @@ func MissingFields(cfg *Config, schemas []plugin.PluginConfigSchema) []plugin.Pl
 // CompleteConfig 把缺失的插件配置项写回配置文件：已有 [plugins.<name>] 段则在段尾追加，
 // 否则在文件末尾新建段。保留原有内容与注释，原子写入。
 func CompleteConfig(path string, missing []plugin.PluginConfigSchema) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
