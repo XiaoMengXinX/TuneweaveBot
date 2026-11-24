@@ -68,7 +68,6 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 	case qrScanned:
 		return &pluginsdk.AuthState{State: pluginsdk.AuthScanned, Nickname: nickname}, nil
 	case qrSuccess:
-		client.SetMUSICU(musicU)
 		return &pluginsdk.AuthState{
 			State:      pluginsdk.AuthSuccess,
 			Credential: musicU,
@@ -81,9 +80,6 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.SetMUSICU(credential)
-	if credential == "" {
-		return nil
-	}
 	if err := c.KVSet("music_u", []byte(credential)); err != nil {
 		c.Log(pluginsdk.LevelWarn, "保存 MUSIC_U 失败: "+err.Error())
 	}

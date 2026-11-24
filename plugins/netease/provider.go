@@ -134,9 +134,8 @@ func resolve(ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 			return nil, derr
 		}
 		enrichFromProgram(&detail, &prog)
-		track, err := trackFromSong(pluginsdk.Ref{ID: ref.ID, URL: ref.URL}, detail.Songs[0], urlData)
+		track, err := trackFromSong(ref, detail.Songs[0], urlData)
 		track.PageURL = programURL(programID)
-		track.ShareText = songURL(musicID)
 		return track, err
 	}
 	if len(detail.Songs) == 0 {

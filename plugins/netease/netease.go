@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/XiaoMengXinX/Music163Api-Go/api"
@@ -21,12 +20,11 @@ const searchCooldown = 15 * time.Minute
 
 // apiClient 是 Music163Api-Go 的薄封装，HTTP 请求经宿主代理。
 type apiClient struct {
-	mu     sync.RWMutex
 	musicU string
 	level  string
 	http   *http.Client
 	now    func() time.Time
-	// limitedUntil[i] 是 searchEndpoints[i] 冷却结束的时间，由 mu 保护
+	// limitedUntil[i] 是 searchEndpoints[i] 冷却结束的时间
 	limitedUntil [len(searchEndpoints)]time.Time
 }
 
@@ -35,29 +33,21 @@ func newAPIClient(client *http.Client, level string) *apiClient {
 }
 
 func (c *apiClient) SetMUSICU(musicU string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.musicU = musicU
 }
 
 // swapMUSICU 换上新凭据并返回原来的。
 func (c *apiClient) swapMUSICU(musicU string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	prev := c.musicU
 	c.musicU = musicU
 	return prev
 }
 
 func (c *apiClient) hasMUSICU() bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
 	return c.musicU != ""
 }
 
 func (c *apiClient) requestData() utils.RequestData {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
 	data := utils.RequestData{HTTPClient: c.http}
 	if c.musicU != "" {
 		data.Cookies = []*http.Cookie{{Name: "MUSIC_U", Value: c.musicU}}
@@ -142,14 +132,10 @@ func isRateLimitCode(code int) bool {
 }
 
 func (c *apiClient) searchAvailable(i int, now time.Time) bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
 	return now.After(c.limitedUntil[i])
 }
 
 func (c *apiClient) coolDown(i int, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.limitedUntil[i] = now.Add(searchCooldown)
 }
 
