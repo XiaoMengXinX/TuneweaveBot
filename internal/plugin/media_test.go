@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,27 +17,19 @@ func mediaState(t *testing.T, capable bool) *instanceState {
 	}
 }
 
-func mediaCall(t *testing.T, s *instanceState, name string, in any) error {
+func mediaCall(t *testing.T, s *instanceState, name string, in any, chunk []byte) error {
 	t.Helper()
 	req, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.dispatchMedia(name, req)
+	_, err = s.dispatch(context.Background(), name, req, chunk)
 	return err
 }
 
-func TestMediaCapabilityGate(t *testing.T) {
-	s := mediaState(t, false)
-	if err := mediaCall(t, s, "media.open", map[string]string{"ext": "m4a"}); err == nil {
-		t.Fatal("expected media call to be rejected without capability")
-	}
-}
-
-func TestMediaLifecycle(t *testing.T) {
-	s := mediaState(t, true)
-
-	raw, err := s.dispatchMedia("media.open", []byte(`{"ext":"m4a"}`))
+func openMedia(t *testing.T, s *instanceState) string {
+	t.Helper()
+	raw, err := s.dispatch(context.Background(), "media.open", []byte(`{"ext":"m4a"}`), nil)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -48,18 +41,31 @@ func TestMediaLifecycle(t *testing.T) {
 	if err := json.Unmarshal(raw, &open); err != nil {
 		t.Fatal(err)
 	}
-	token := open.Data.Token
+	return open.Data.Token
+}
+
+func TestMediaCapabilityGate(t *testing.T) {
+	s := mediaState(t, false)
+	if err := mediaCall(t, s, "media.open", map[string]string{"ext": "m4a"}, nil); err == nil {
+		t.Fatal("expected media call to be rejected without capability")
+	}
+}
+
+func TestMediaLifecycle(t *testing.T) {
+	s := mediaState(t, true)
+
+	token := openMedia(t, s)
 	if len(token) != 32 {
 		t.Fatalf("token = %q, want 32 hex chars", token)
 	}
 
-	if err := mediaCall(t, s, "media.write", map[string]any{"token": token, "chunk": []byte("hello ")}); err != nil {
+	if err := mediaCall(t, s, "media.write", map[string]string{"token": token}, []byte("hello ")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if err := mediaCall(t, s, "media.write", map[string]any{"token": token, "chunk": []byte("world")}); err != nil {
+	if err := mediaCall(t, s, "media.write", map[string]string{"token": token}, []byte("world")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if err := mediaCall(t, s, "media.close", map[string]string{"token": token}); err != nil {
+	if err := mediaCall(t, s, "media.close", map[string]string{"token": token}, nil); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 
@@ -79,19 +85,12 @@ func TestMediaLifecycle(t *testing.T) {
 
 func TestMediaAbort(t *testing.T) {
 	s := mediaState(t, true)
-	raw, _ := s.dispatchMedia("media.open", []byte(`{"ext":"m4a"}`))
-	var open struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal(raw, &open)
-	token := open.Data.Token
+	token := openMedia(t, s)
 
-	if err := mediaCall(t, s, "media.write", map[string]any{"token": token, "chunk": []byte("partial")}); err != nil {
+	if err := mediaCall(t, s, "media.write", map[string]string{"token": token}, []byte("partial")); err != nil {
 		t.Fatal(err)
 	}
-	if err := mediaCall(t, s, "media.abort", map[string]string{"token": token}); err != nil {
+	if err := mediaCall(t, s, "media.abort", map[string]string{"token": token}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.mediaSinks) != 0 {
@@ -105,7 +104,7 @@ func TestMediaAbort(t *testing.T) {
 
 func TestMediaUnknownToken(t *testing.T) {
 	s := mediaState(t, true)
-	if err := mediaCall(t, s, "media.write", map[string]any{"token": "deadbeef", "chunk": []byte("x")}); err == nil {
+	if err := mediaCall(t, s, "media.write", map[string]string{"token": "deadbeef"}, []byte("x")); err == nil {
 		t.Fatal("expected error writing to unknown token")
 	}
 }

@@ -17,7 +17,7 @@ func songURL(id int) string     { return fmt.Sprintf("https://music.163.com/song
 func songPageURL(id int) string { return fmt.Sprintf("https://music.163.com/song/%d", id) }
 func programURL(id int) string  { return fmt.Sprintf("https://music.163.com/program?id=%d", id) }
 
-func match(text string) *Ref {
+func match(text string) *pluginsdk.Ref {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
@@ -40,13 +40,13 @@ func match(text string) *Ref {
 		return ref
 	}
 	if id := parseProgramID(text); id != 0 {
-		return &Ref{Provider: providerName, ID: strconv.Itoa(id), Sub: "program", URL: programURL(id), PageURL: programURL(id)}
+		return &pluginsdk.Ref{Provider: providerName, ID: strconv.Itoa(id), Sub: "program", URL: programURL(id), PageURL: programURL(id)}
 	}
 	return nil
 }
 
-func songRef(id int) *Ref {
-	return &Ref{
+func songRef(id int) *pluginsdk.Ref {
+	return &pluginsdk.Ref{
 		Provider:  providerName,
 		ID:        strconv.Itoa(id),
 		PageURL:   songPageURL(id),
@@ -54,7 +54,7 @@ func songRef(id int) *Ref {
 	}
 }
 
-func canonicalize(ref Ref) (Ref, error) {
+func canonicalize(ref pluginsdk.Ref) (pluginsdk.Ref, error) {
 	if ref.Sub != "program" {
 		ref.Provider = providerName
 		if id, err := strconv.Atoi(ref.ID); err == nil && id > 0 {
@@ -69,17 +69,17 @@ func canonicalize(ref Ref) (Ref, error) {
 	}
 	programID, err := strconv.Atoi(ref.ID)
 	if err != nil || programID <= 0 {
-		return Ref{}, pluginsdk.Fail("not_found", "invalid program id "+ref.ID)
+		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid program id "+ref.ID)
 	}
 	prog, err := client.ProgramDetail(programID)
 	if err != nil {
-		return Ref{}, err
+		return pluginsdk.Ref{}, err
 	}
 	songID := prog.Program.MainSong.ID
 	if songID == 0 {
-		return Ref{}, pluginsdk.Fail("not_found", fmt.Sprintf("program %d has no main song", programID))
+		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("program %d has no main song", programID))
 	}
-	return Ref{
+	return pluginsdk.Ref{
 		Provider:  providerName,
 		ID:        strconv.Itoa(songID),
 		Sub:       strconv.Itoa(programID), // 记下来源节目，供 resolve 用节目详情补全歌曲元数据
@@ -87,18 +87,6 @@ func canonicalize(ref Ref) (Ref, error) {
 		PageURL:   songPageURL(songID),
 		ShareText: songURL(songID),
 	}, nil
-}
-
-// resolveResult 把 Track 与 NoAudioError 一起返回，宿主据此保留元数据。
-type resolveResult struct {
-	Track   *Track   `json:"track"`
-	NoAudio *NoAudio `json:"no_audio,omitempty"`
-}
-
-type NoAudio struct {
-	Code   int    `json:"code"`
-	Fee    int    `json:"fee"`
-	Reason string `json:"reason,omitempty"`
 }
 
 // noAudioReason 把网易云 song/url 的 code 与 fee 转成给用户看的原因。
@@ -129,10 +117,11 @@ func coverURL(pic string) string {
 	return pic + sep + "param=" + coverSize
 }
 
-func resolve(ref Ref) (*resolveResult, error) {
+// resolve 在歌曲无可用音源时返回元数据与 *pluginsdk.NoAudio，宿主据此保留元数据。
+func resolve(ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	musicID, err := strconv.Atoi(ref.ID)
 	if err != nil || musicID <= 0 {
-		return nil, pluginsdk.Fail("not_found", "invalid song id "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
 	}
 	detail, urlData, err := client.SongDetailAndURL(musicID)
 	if err != nil {
@@ -146,21 +135,20 @@ func resolve(ref Ref) (*resolveResult, error) {
 			return nil, derr
 		}
 		enrichFromProgram(&detail, &prog)
-		track, noAudio := trackFromSong(Ref{ID: ref.ID, URL: ref.URL}, detail.Songs[0], urlData)
+		track, err := trackFromSong(pluginsdk.Ref{ID: ref.ID, URL: ref.URL}, detail.Songs[0], urlData)
 		track.PageURL = programURL(programID)
 		track.ShareText = songURL(musicID)
-		return &resolveResult{Track: track, NoAudio: noAudio}, nil
+		return track, err
 	}
 	if len(detail.Songs) == 0 {
-		return nil, pluginsdk.Fail("not_found", fmt.Sprintf("song %d", musicID))
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("song %d", musicID))
 	}
-	track, noAudio := trackFromSong(ref, detail.Songs[0], urlData)
-	return &resolveResult{Track: track, NoAudio: noAudio}, nil
+	return trackFromSong(ref, detail.Songs[0], urlData)
 }
 
-func trackFromSong(ref Ref, song types.SongDetailData, urlData types.SongsURLData) (*Track, *NoAudio) {
-	track := &Track{
-		Ref:          Ref{Provider: providerName, ID: strconv.Itoa(song.Id), URL: ref.URL},
+func trackFromSong(ref pluginsdk.Ref, song types.SongDetailData, urlData types.SongsURLData) (*pluginsdk.Track, error) {
+	track := &pluginsdk.Track{
+		Ref:          pluginsdk.Ref{Provider: providerName, ID: strconv.Itoa(song.Id), URL: ref.URL},
 		Title:        song.Name,
 		Artists:      artistNames(song),
 		Album:        song.Al.Name,
@@ -169,8 +157,8 @@ func trackFromSong(ref Ref, song types.SongDetailData, urlData types.SongsURLDat
 		PageURL:      songPageURL(song.Id),
 		ShareText:    songURL(song.Id),
 		ProviderName: displayName,
-		TagFormat:    "netease163key",
-		Download: Policy{
+		TagFormat:    pluginsdk.TagFormatNetease163Key,
+		Download: pluginsdk.DownloadPolicy{
 			HostReplace: map[string]string{
 				"m8.": "m7.", "m801.": "m701.", "m804.": "m701.", "m704.": "m701.",
 			},
@@ -190,7 +178,7 @@ func trackFromSong(ref Ref, song types.SongDetailData, urlData types.SongsURLDat
 		if len(urlData.Data) != 0 {
 			code, fee = urlData.Data[0].Code, urlData.Data[0].Fee
 		}
-		return track, &NoAudio{Code: code, Fee: fee, Reason: noAudioReason(code, fee)}
+		return track, &pluginsdk.NoAudio{Code: code, Fee: fee, Reason: noAudioReason(code, fee)}
 	}
 	track.AudioURL = url.Url
 	track.Size = int64(url.Size)
@@ -202,18 +190,14 @@ func trackFromSong(ref Ref, song types.SongDetailData, urlData types.SongsURLDat
 	return track, nil
 }
 
-func search(keyword string, limit, offset int) ([]TrackSummary, int, error) {
-	return client.SearchSongs(keyword, limit, offset)
-}
-
-func searchSongDataToSummaries(result types.SearchSongData) []TrackSummary {
-	items := make([]TrackSummary, 0, len(result.Result.Songs))
+func searchSongDataToSummaries(result types.SearchSongData) []pluginsdk.TrackSummary {
+	items := make([]pluginsdk.TrackSummary, 0, len(result.Result.Songs))
 	for _, song := range result.Result.Songs {
 		names := make([]string, 0, len(song.Artists))
 		for _, artist := range song.Artists {
 			names = append(names, artist.Name)
 		}
-		items = append(items, TrackSummary{
+		items = append(items, pluginsdk.TrackSummary{
 			Ref:        *songRef(song.Id),
 			Title:      song.Name,
 			Artists:    names,
@@ -224,10 +208,10 @@ func searchSongDataToSummaries(result types.SearchSongData) []TrackSummary {
 	return items
 }
 
-func cloudSearchDataToSummaries(result types.CloudSearchSongData) []TrackSummary {
-	items := make([]TrackSummary, 0, len(result.Result.Songs))
+func cloudSearchDataToSummaries(result types.CloudSearchSongData) []pluginsdk.TrackSummary {
+	items := make([]pluginsdk.TrackSummary, 0, len(result.Result.Songs))
 	for _, song := range result.Result.Songs {
-		items = append(items, TrackSummary{
+		items = append(items, pluginsdk.TrackSummary{
 			Ref:        *songRef(song.Id),
 			Title:      song.Name,
 			Artists:    artistNames(song),
@@ -238,23 +222,23 @@ func cloudSearchDataToSummaries(result types.CloudSearchSongData) []TrackSummary
 	return items
 }
 
-func lyrics(ref Ref) (*Lyric, error) {
+func lyrics(ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
 	if ref.Sub == "program" {
-		return nil, pluginsdk.Fail("unsupported", "programs have no lyrics")
+		return nil, pluginsdk.Fail(pluginsdk.CodeUnsupported, "programs have no lyrics")
 	}
 	musicID, err := strconv.Atoi(ref.ID)
 	if err != nil || musicID <= 0 {
-		return nil, pluginsdk.Fail("not_found", "invalid song id "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
 	}
 	lyric, detail, err := client.LyricAndDetail(musicID)
 	if err != nil {
 		return nil, err
 	}
 	if lyric.Lrc.Lyric == "" || len(detail.Songs) == 0 {
-		return nil, pluginsdk.Fail("not_found", fmt.Sprintf("lyrics for %d", musicID))
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("lyrics for %d", musicID))
 	}
 	song := detail.Songs[0]
-	return &Lyric{LRC: lyric.Lrc.Lyric, Title: song.Name, Artists: artistNames(song), Album: song.Al.Name}, nil
+	return &pluginsdk.Lyric{LRC: lyric.Lrc.Lyric, Title: song.Name, Artists: artistNames(song), Album: song.Al.Name}, nil
 }
 
 func artistNames(song types.SongDetailData) []string {

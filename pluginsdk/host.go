@@ -1,0 +1,100 @@
+package pluginsdk
+
+import (
+	"encoding/json"
+	"errors"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
+)
+
+// ErrHostUnavailable 表示当前既不在 wasm 运行时，也没有用 plugintest 安装假宿主。
+var ErrHostUnavailable = errors.New("pluginsdk: host is unavailable outside wasm; use plugintest in tests")
+
+// callHost 调用宿主能力并把结果解码到 out；blob 是随请求传递的原始字节。
+func callHost(name string, req any, blob []byte, out any) error {
+	if hostlink.Current == nil {
+		return ErrHostUnavailable
+	}
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	raw, err := hostlink.Current.Call(name, reqBytes, blob)
+	if err != nil {
+		return err
+	}
+	var resp response
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return err
+	}
+	if !resp.OK {
+		if resp.Error == nil {
+			return errors.New("pluginsdk: host call " + name + " failed")
+		}
+		return resp.Error
+	}
+	if out != nil && len(resp.Data) != 0 {
+		return json.Unmarshal(resp.Data, out)
+	}
+	return nil
+}
+
+// Context 提供宿主能力。
+type Context struct{}
+
+// 日志级别。
+const (
+	LevelDebug = "debug"
+	LevelInfo  = "info"
+	LevelWarn  = "warn"
+	LevelError = "error"
+)
+
+// Log 写一条宿主日志，宿主会带上插件名。不要写入 cookie、token 等凭据内容。
+func (c *Context) Log(level, message string) {
+	_ = callHost("log", map[string]string{"level": level, "message": message}, nil, nil)
+}
+
+// Config 把 [plugins.<name>] 段解码到 v。
+func (c *Context) Config(v any) error {
+	var out struct {
+		Config json.RawMessage `json:"config"`
+	}
+	if err := callHost("config.get", empty{}, nil, &out); err != nil {
+		return err
+	}
+	return json.Unmarshal(out.Config, v)
+}
+
+// KVGet 读取本插件命名空间中的键。KV 跨实例、跨重启保留，会话状态应放在这里。
+func (c *Context) KVGet(key string) (value []byte, found bool, err error) {
+	var out struct {
+		Value []byte `json:"value"`
+		Found bool   `json:"found"`
+	}
+	if err := callHost("kv.get", map[string]string{"key": key}, nil, &out); err != nil {
+		return nil, false, err
+	}
+	return out.Value, out.Found, nil
+}
+
+// KVSet 写入键。
+func (c *Context) KVSet(key string, value []byte) error {
+	return callHost("kv.set", map[string]string{"key": key}, value, nil)
+}
+
+// KVDelete 删除键。
+func (c *Context) KVDelete(key string) error {
+	return callHost("kv.delete", map[string]string{"key": key}, nil, nil)
+}
+
+// KVList 列出本插件命名空间中的键。
+func (c *Context) KVList() ([]string, error) {
+	var out struct {
+		Keys []string `json:"keys"`
+	}
+	if err := callHost("kv.list", empty{}, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Keys, nil
+}

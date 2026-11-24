@@ -9,7 +9,7 @@ import (
 )
 
 // ABI 是宿主支持的插件协议版本。
-const ABI = 1
+const ABI = 2
 
 // Manifest 是插件通过 manifest action 声明的能力。
 type Manifest struct {
@@ -53,9 +53,11 @@ type Command struct {
 }
 
 type Resources struct {
-	MemoryMB  int `json:"memory_mb,omitempty"`
 	Instances int `json:"instances,omitempty"`
 }
+
+// hostSectionKeys 是 [plugins.<name>] 段中由宿主解释的键，插件不能声明同名配置项。
+var hostSectionKeys = []string{"enabled", "instances", "proxy"}
 
 const maxPluginCommands = 100
 
@@ -118,6 +120,9 @@ func (m *Manifest) validate() error {
 	for _, f := range m.ConfigSchema {
 		if !cfgFieldRe.MatchString(f.Key) {
 			return fmt.Errorf("插件 %s 的配置项键名 %q 不合法", m.Name, f.Key)
+		}
+		if slices.Contains(hostSectionKeys, f.Key) {
+			return fmt.Errorf("插件 %s 的配置项 %q 与宿主配置项同名", m.Name, f.Key)
 		}
 		if seenKeys[f.Key] {
 			return fmt.Errorf("插件 %s 的配置项 %q 重复", m.Name, f.Key)

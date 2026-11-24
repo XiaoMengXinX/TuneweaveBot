@@ -1,30 +1,18 @@
 package pluginsdk
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
 
-// HTTPRequest 是插件发往宿主的 HTTP 请求。
-type HTTPRequest struct {
-	Method    string              `json:"method"`
-	URL       string              `json:"url"`
-	Headers   map[string][]string `json:"headers,omitempty"`
-	Body      []byte              `json:"body,omitempty"`
-	TimeoutMS int                 `json:"timeout_ms,omitempty"`
-}
-
-// HTTPResponse 是宿主返回的 HTTP 响应。4xx/5xx 也是正常响应。
-type HTTPResponse struct {
-	Status  int                 `json:"status"`
-	Headers map[string][]string `json:"headers,omitempty"`
-	Body    []byte              `json:"body,omitempty"`
-}
-
-// NewHTTPClient 返回把请求转发给宿主的 http.Client，可直接交给
-// Music163Api-Go / 识曲库使用。
+// NewHTTPClient 返回经宿主发出请求的 http.Client，可直接交给依赖 net/http 的
+// 第三方库。宿主统一应用代理，只放行 Manifest.HTTPAllowedHosts 中的主机，并拒绝
+// 私网地址。响应体按需从宿主流式读取；请求的 context 带截止时间时宿主按它超时。
+// 重定向由这个 http.Client 逐跳处理。
 func NewHTTPClient() *http.Client {
 	return &http.Client{Transport: hostTransport{}}
 }
@@ -32,7 +20,6 @@ func NewHTTPClient() *http.Client {
 type hostTransport struct{}
 
 func (hostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// GET 等无请求体的请求 Body 为 nil，io.ReadAll(nil) 会 panic
 	var body []byte
 	if req.Body != nil {
 		var err error
@@ -42,33 +29,64 @@ func (hostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	resp, err := hostHTTP(HTTPRequest{
-		Method:  req.Method,
-		URL:     req.URL.String(),
-		Headers: req.Header,
-		Body:    body,
-	})
-	if err != nil {
+	in := struct {
+		Method    string      `json:"method"`
+		URL       string      `json:"url"`
+		Headers   http.Header `json:"headers,omitempty"`
+		TimeoutMS int64       `json:"timeout_ms,omitempty"`
+	}{Method: req.Method, URL: req.URL.String(), Headers: req.Header}
+	if deadline, ok := req.Context().Deadline(); ok {
+		in.TimeoutMS = max(time.Until(deadline).Milliseconds(), 1)
+	}
+	var out struct {
+		Status  int         `json:"status"`
+		Headers http.Header `json:"headers"`
+		Stream  uint32      `json:"stream"`
+	}
+	if err := callHost("http.request", in, body, &out); err != nil {
 		return nil, err
 	}
-	header := make(http.Header, len(resp.Headers))
-	for key, values := range resp.Headers {
-		header[key] = append([]string(nil), values...)
-	}
 	return &http.Response{
-		StatusCode: resp.Status,
-		Status:     fmt.Sprintf("%d %s", resp.Status, http.StatusText(resp.Status)),
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(resp.Body)),
-		Request:    req,
+		StatusCode:    out.Status,
+		Status:        fmt.Sprintf("%d %s", out.Status, http.StatusText(out.Status)),
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        out.Headers,
+		Body:          &hostStream{id: out.Stream},
+		ContentLength: -1,
+		Request:       req,
 	}, nil
 }
 
-// hostHTTP 把一次 HTTP 请求转发给宿主代理执行。
-func hostHTTP(req HTTPRequest) (*HTTPResponse, error) {
-	var resp HTTPResponse
-	if err := callHost("http.request", req, &resp); err != nil {
-		return nil, err
+// hostStream 从宿主按需读取一个响应体。
+type hostStream struct {
+	id   uint32
+	done bool // 已读到结尾或已关闭，宿主一侧的流已释放
+}
+
+func (s *hostStream) Read(p []byte) (int, error) {
+	if s.done {
+		return 0, io.EOF
 	}
-	return &resp, nil
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := hostlink.Current.Read(s.id, p)
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		s.done = true
+		return 0, io.EOF
+	}
+	return n, nil
+}
+
+func (s *hostStream) Close() error {
+	if s.done {
+		return nil
+	}
+	s.done = true
+	return callHost("stream.close", map[string]uint32{"stream": s.id}, nil, nil)
 }

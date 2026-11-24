@@ -32,13 +32,13 @@ func TestMatch(t *testing.T) {
 	})
 	for _, tt := range []struct {
 		text string
-		want *Ref
+		want *pluginsdk.Ref
 	}{
-		{text: "123", want: &Ref{Provider: providerName, ID: "123", PageURL: songPageURL(123), ShareText: songURL(123)}},
-		{text: "https://music.163.com/song?id=456&userid=1", want: &Ref{Provider: providerName, ID: "456", URL: songURL(456), PageURL: songPageURL(456), ShareText: songURL(456)}},
-		{text: "https://music.163.com/#/song?id=789", want: &Ref{Provider: providerName, ID: "789", URL: songURL(789), PageURL: songPageURL(789), ShareText: songURL(789)}},
-		{text: "https://music.163.com/program?id=2061", want: &Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
-		{text: "https://music.163.com/dj?id=2061", want: &Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
+		{text: "123", want: &pluginsdk.Ref{Provider: providerName, ID: "123", PageURL: songPageURL(123), ShareText: songURL(123)}},
+		{text: "https://music.163.com/song?id=456&userid=1", want: &pluginsdk.Ref{Provider: providerName, ID: "456", URL: songURL(456), PageURL: songPageURL(456), ShareText: songURL(456)}},
+		{text: "https://music.163.com/#/song?id=789", want: &pluginsdk.Ref{Provider: providerName, ID: "789", URL: songURL(789), PageURL: songPageURL(789), ShareText: songURL(789)}},
+		{text: "https://music.163.com/program?id=2061", want: &pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
+		{text: "https://music.163.com/dj?id=2061", want: &pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
 		{text: "雨き声残響"},
 		{text: "0"},
 		{text: ""},
@@ -63,14 +63,14 @@ func TestCanonicalize(t *testing.T) {
 		}
 		return jsonResponse(`{"code":200,"program":{"id":2061,"mainSong":{"id":123}}}`), nil
 	})
-	ref, err := canonicalize(Ref{Provider: providerName, ID: "2061", Sub: "program"})
+	ref, err := canonicalize(pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program"})
 	if err != nil || ref.ID != "123" || ref.Sub != "2061" || ref.PageURL != songPageURL(123) || ref.ShareText != songURL(123) {
 		t.Fatalf("canonicalize = %+v, %v", ref, err)
 	}
-	if ref, err := canonicalize(Ref{Provider: providerName, ID: "1"}); err != nil || ref.PageURL != songPageURL(1) {
+	if ref, err := canonicalize(pluginsdk.Ref{Provider: providerName, ID: "1"}); err != nil || ref.PageURL != songPageURL(1) {
 		t.Errorf("song ref = %+v, %v", ref, err)
 	}
-	if _, err := canonicalize(Ref{ID: "bad", Sub: "program"}); err == nil {
+	if _, err := canonicalize(pluginsdk.Ref{ID: "bad", Sub: "program"}); err == nil {
 		t.Error("invalid program id should fail")
 	}
 }
@@ -80,14 +80,10 @@ func TestResolve(t *testing.T) {
 	setTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(`{"/api/v3/song/detail":` + detail + `,"/api/song/enhance/player/url/v1":{"code":200,"data":[{"url":"https://m8.music.126.net/1.mp3","size":32000,"md5":"abc"}]}}`), nil
 	})
-	result, err := resolve(Ref{ID: "123"})
+	track, err := resolve(pluginsdk.Ref{ID: "123"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.NoAudio != nil {
-		t.Fatalf("unexpected no_audio: %+v", result.NoAudio)
-	}
-	track := result.Track
 	if track.AudioURL != "https://m8.music.126.net/1.mp3" || track.Ext != "mp3" || track.Size != 32000 || track.MD5 != "abc" {
 		t.Errorf("track = %+v", track)
 	}
@@ -100,7 +96,7 @@ func TestResolve(t *testing.T) {
 	if track.Download.HostReplace["m8."] != "m7." || !track.Download.ForceHTTPS {
 		t.Errorf("download policy = %+v", track.Download)
 	}
-	if len(track.TagPayload) == 0 {
+	if track.TagPayload == nil {
 		t.Error("missing tag payload")
 	}
 }
@@ -110,15 +106,13 @@ func TestResolveNoAudio(t *testing.T) {
 	setTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(`{"/api/v3/song/detail":` + detail + `,"/api/song/enhance/player/url/v1":{"code":200,"data":[{"url":"","code":404,"fee":1}]}}`), nil
 	})
-	result, err := resolve(Ref{ID: "123"})
-	if err != nil {
-		t.Fatal(err)
+	track, err := resolve(pluginsdk.Ref{ID: "123"})
+	var noAudio *pluginsdk.NoAudio
+	if !errors.As(err, &noAudio) || noAudio.Code != 404 || noAudio.Fee != 1 || noAudio.Reason != "需要网易云黑胶 VIP" {
+		t.Fatalf("err = %v", err)
 	}
-	if result.NoAudio == nil || result.NoAudio.Code != 404 || result.NoAudio.Fee != 1 || result.NoAudio.Reason != "需要网易云黑胶 VIP" {
-		t.Fatalf("no_audio = %+v", result.NoAudio)
-	}
-	if result.Track == nil || result.Track.Title != "Song" || result.Track.AudioURL != "" {
-		t.Errorf("track = %+v", result.Track)
+	if track == nil || track.Title != "Song" || track.AudioURL != "" {
+		t.Errorf("track = %+v", track)
 	}
 }
 
@@ -126,7 +120,7 @@ func TestResolveNotFound(t *testing.T) {
 	setTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(`{"/api/v3/song/detail":{"songs":[]},"/api/song/enhance/player/url/v1":{"data":[]}}`), nil
 	})
-	_, err := resolve(Ref{ID: "123"})
+	_, err := resolve(pluginsdk.Ref{ID: "123"})
 	var pe *pluginsdk.Error
 	if !errors.As(err, &pe) || pe.Code != "not_found" {
 		t.Errorf("err = %v, want not_found", err)
@@ -143,11 +137,10 @@ func TestResolveProgramEnrich(t *testing.T) {
 			return jsonResponse(`{"/api/v3/song/detail":{"songs":[{"id":123,"name":"Song","dt":2000,"ar":[],"al":{"name":"","picUrl":""}}]},"/api/song/enhance/player/url/v1":{"code":200,"data":[{"url":"https://m8.music.126.net/1.mp3","size":32000,"md5":"abc"}]}}`), nil
 		}
 	})
-	result, err := resolve(Ref{ID: "123", Sub: "2061"})
+	track, err := resolve(pluginsdk.Ref{ID: "123", Sub: "2061"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	track := result.Track
 	if track.Album != "Radio" || track.CoverURL != "https://p1.music.126.net/cover.jpg?param=1000y1000" {
 		t.Errorf("program enrich missing: album=%q cover=%q", track.Album, track.CoverURL)
 	}
@@ -166,7 +159,7 @@ func TestSearch(t *testing.T) {
 		return jsonResponse(`{"code":200,"result":{"songCount":1,"songs":[{"id":123,"name":"Song","duration":1000,"artists":[{"name":"A"},{"name":"B"}],"album":{"name":"Album"}}]}}`), nil
 	})
 	client.SetMUSICU("user-music-u")
-	items, total, err := search("keyword", 10, 0)
+	items, total, err := client.SearchSongs("keyword", 10, 0)
 	if err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("search = %+v, %d, %v", items, total, err)
 	}
@@ -200,7 +193,7 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 	client.now = func() time.Time { return now }
 	client.SetMUSICU("user-music-u")
 
-	items, total, err := search("keyword", 10, 0)
+	items, total, err := client.SearchSongs("keyword", 10, 0)
 	if err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("search = %+v, %d, %v", items, total, err)
 	}
@@ -214,7 +207,7 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 	// 冷却期内跳过被限的接口，不再重复触发风控
 	paths = nil
 	now = now.Add(searchCooldown - time.Minute)
-	if _, _, err := search("keyword", 10, 8); err != nil {
+	if _, _, err := client.SearchSongs("keyword", 10, 8); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(paths, ",") != "/eapi/cloudsearch/pc" {
@@ -224,7 +217,7 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 	// 冷却结束后恢复优先使用主接口
 	paths = nil
 	now = now.Add(2 * time.Minute)
-	_, _, _ = search("keyword", 10, 0)
+	_, _, _ = client.SearchSongs("keyword", 10, 0)
 	if len(paths) == 0 || paths[0] != "/eapi/v1/search/song/get" {
 		t.Errorf("冷却结束后 paths = %v", paths)
 	}
@@ -236,14 +229,14 @@ func TestSearchErrorCode(t *testing.T) {
 		requests++
 		return jsonResponse(`{"msg":"操作频繁，请稍候再试","code":405,"message":"操作频繁，请稍候再试"}`), nil
 	})
-	_, _, err := search("keyword", 10, 0)
+	_, _, err := client.SearchSongs("keyword", 10, 0)
 	var pe *pluginsdk.Error
 	if !errors.As(err, &pe) || pe.Code != "rate_limited" {
 		t.Fatalf("全部接口风控时应返回 rate_limited, got %v", err)
 	}
 	// 全部接口都在冷却时仍尝试一次，而不是直接失败
 	requests = 0
-	if _, _, err := search("keyword", 10, 0); err == nil || requests != 1 {
+	if _, _, err := client.SearchSongs("keyword", 10, 0); err == nil || requests != 1 {
 		t.Errorf("全部冷却时 requests = %d, err = %v", requests, err)
 	}
 
@@ -253,7 +246,7 @@ func TestSearchErrorCode(t *testing.T) {
 		paths = append(paths, r.URL.Path)
 		return jsonResponse(`{"code":400}`), nil
 	})
-	if _, _, err := search("keyword", 10, 0); err == nil || len(paths) != 1 {
+	if _, _, err := client.SearchSongs("keyword", 10, 0); err == nil || len(paths) != 1 {
 		t.Errorf("非风控错误 paths = %v, err = %v", paths, err)
 	}
 }
@@ -262,11 +255,11 @@ func TestLyrics(t *testing.T) {
 	setTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(`{"/api/song/lyric":{"lrc":{"lyric":"[00:00.00]lyric"}},"/api/v3/song/detail":{"songs":[{"id":123,"name":"Song","ar":[{"name":"A"}],"al":{"name":"Album"}}]}}`), nil
 	})
-	lyric, err := lyrics(Ref{ID: "123"})
+	lyric, err := lyrics(pluginsdk.Ref{ID: "123"})
 	if err != nil || lyric.LRC != "[00:00.00]lyric" || lyric.Title != "Song" || lyric.Album != "Album" {
 		t.Fatalf("lyrics = %+v, %v", lyric, err)
 	}
-	if _, err := lyrics(Ref{ID: "1", Sub: "program"}); err == nil {
+	if _, err := lyrics(pluginsdk.Ref{ID: "1", Sub: "program"}); err == nil {
 		t.Error("program lyrics should fail")
 	}
 }

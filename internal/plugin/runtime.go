@@ -2,6 +2,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -109,9 +110,8 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 		tasks:      semaphore.NewWeighted(int64(cfg.MaxTasks)),
 	}
 	if _, err := rt.NewHostModuleBuilder("host").
-		NewFunctionBuilder().
-		WithFunc(r.hostCall).
-		Export("call").
+		NewFunctionBuilder().WithFunc(r.hostCall).Export("call").
+		NewFunctionBuilder().WithFunc(r.hostRead).Export("read").
 		Instantiate(ctx); err != nil {
 		_ = rt.Close(ctx)
 		return nil, err
@@ -154,11 +154,12 @@ type instance struct {
 	name   string
 }
 
-// discard 永久丢弃一个实例：清掉未完成的媒体写入、关闭模块、移除状态。
+// discard 永久丢弃一个实例：清掉未完成的媒体写入与 HTTP 响应体、关闭模块、移除状态。
 // 超时/崩溃的实例来不及删除自己在 scratch 下建的临时文件，这里顺带清理过期文件；
 // 任何调用都不会超过 CallTimeout，早于两倍超时的文件必然已无人使用。
 func (r *Runtime) discard(ctx context.Context, inst *instance) {
 	inst.state.closeMedia()
+	inst.state.endCall()
 	_ = inst.module.Close(ctx)
 	r.states.Delete(inst.name)
 	sweepStale(r.cfg.ScratchDir, 2*r.cfg.CallTimeout)
@@ -184,7 +185,8 @@ func sweepStale(dir string, olderThan time.Duration) {
 	}
 }
 
-func (i *instance) call(ctx context.Context, action string, payload, out any) error {
+// call 执行一次插件动作，blob 是随请求传给插件的原始字节（如识曲音频）。
+func (i *instance) call(ctx context.Context, action string, payload any, blob []byte, out any) error {
 	payloadRaw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -199,30 +201,41 @@ func (i *instance) call(ctx context.Context, action string, payload, out any) er
 	if alloc == nil || dealloc == nil || handle == nil {
 		return fmt.Errorf("插件 %s 缺少 alloc/dealloc/handle 导出", i.name)
 	}
-	if len(input) > 1<<24 {
-		return fmt.Errorf("插件调用输入过大")
-	}
-	defer i.state.releaseDownloads()
+	defer i.state.endCall()
 
-	results, err := alloc.Call(ctx, uint64(len(input)))
-	if err != nil {
-		return fmt.Errorf("插件分配内存失败: %w", err)
+	// write 把数据复制进插件内存，返回的指针在调用结束时释放
+	write := func(data []byte) (uint32, error) {
+		if len(data) == 0 {
+			return 0, nil
+		}
+		results, err := alloc.Call(ctx, uint64(len(data)))
+		if err != nil {
+			return 0, fmt.Errorf("插件分配内存失败: %w", err)
+		}
+		ptr := uint32(results[0])
+		if !i.module.Memory().Write(ptr, data) {
+			return 0, fmt.Errorf("写入插件内存失败")
+		}
+		return ptr, nil
 	}
-	if len(results) != 1 {
-		return fmt.Errorf("插件 alloc 返回值异常")
-	}
-	inPtr := uint32(results[0])
-	if !i.module.Memory().Write(inPtr, input) {
-		return fmt.Errorf("写入插件内存失败")
-	}
-	defer func() { _, _ = dealloc.Call(context.Background(), uint64(inPtr), uint64(len(input))) }()
+	free := func(ptr uint32) { _, _ = dealloc.Call(context.Background(), uint64(ptr)) }
 
-	results, err = handle.Call(ctx, uint64(inPtr), uint64(len(input)))
+	inPtr, err := write(input)
 	if err != nil {
 		return err
 	}
-	if len(results) != 1 {
-		return fmt.Errorf("插件 handle 返回值异常")
+	defer free(inPtr)
+	blobPtr, err := write(blob)
+	if err != nil {
+		return err
+	}
+	if blobPtr != 0 {
+		defer free(blobPtr)
+	}
+
+	results, err := handle.Call(ctx, uint64(inPtr), uint64(len(input)), uint64(blobPtr), uint64(len(blob)))
+	if err != nil {
+		return err
 	}
 	packed := results[0]
 	outPtr, outLen := uint32(packed), uint32(packed>>32)
@@ -230,8 +243,8 @@ func (i *instance) call(ctx context.Context, action string, payload, out any) er
 	if !ok {
 		return fmt.Errorf("读取插件输出失败")
 	}
-	raw := append([]byte(nil), data...)
-	_, _ = dealloc.Call(context.Background(), uint64(outPtr), uint64(outLen))
+	raw := bytes.Clone(data)
+	free(outPtr)
 
 	var resp response
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -354,7 +367,7 @@ func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*insta
 		return nil, Manifest{}, err
 	}
 	var manifest Manifest
-	if err := inst.call(probeCtx, "manifest", struct{}{}, &manifest); err != nil {
+	if err := inst.call(probeCtx, "manifest", struct{}{}, nil, &manifest); err != nil {
 		r.discard(ctx, inst)
 		return nil, Manifest{}, fmt.Errorf("读取插件 manifest 失败: %w", err)
 	}
@@ -418,14 +431,9 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 }
 
 func (r *Runtime) initInstance(ctx context.Context, inst *instance, credential string) error {
-	config := inst.state.config
-	payload := map[string]any{"config": json.RawMessage(config), "credential": credential}
-	if len(config) == 0 {
-		payload["config"] = map[string]any{}
-	}
 	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
 	defer cancel()
-	if err := inst.call(callCtx, "init", payload, nil); err != nil {
+	if err := inst.call(callCtx, "init", map[string]string{"credential": credential}, nil, nil); err != nil {
 		return fmt.Errorf("初始化插件 %s 失败: %w", inst.state.plugin, err)
 	}
 	return nil
@@ -453,11 +461,11 @@ func (p *Plugin) release(inst *instance) {
 }
 
 // call 执行一次插件动作，超时/崩溃的实例会被替换。
-func (p *Plugin) call(ctx context.Context, action string, payload, out any) (err error) {
+func (p *Plugin) call(ctx context.Context, action string, payload any, blob []byte, out any) (err error) {
 	start := time.Now()
 	defer func() { p.logCall(action, time.Since(start), err) }()
 	if heavyActions[action] {
-		return p.callFresh(ctx, action, payload, out)
+		return p.callFresh(ctx, action, payload, blob, out)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
 	defer cancel()
@@ -466,7 +474,7 @@ func (p *Plugin) call(ctx context.Context, action string, payload, out any) (err
 	if err != nil {
 		return err
 	}
-	err = inst.call(callCtx, action, payload, out)
+	err = inst.call(callCtx, action, payload, blob, out)
 	if err == nil {
 		p.release(inst)
 		return nil
@@ -504,7 +512,7 @@ var heavyActions = map[string]bool{
 
 // callFresh 在临时实例中执行重任务，结束即销毁。这样常驻池不会被下载占满，
 // 搜索等轻量调用无需排队；wasm 内存只增不减，销毁实例也是归还峰值内存的唯一方式。
-func (p *Plugin) callFresh(ctx context.Context, action string, payload, out any) error {
+func (p *Plugin) callFresh(ctx context.Context, action string, payload any, blob []byte, out any) error {
 	r := p.runtime
 	if err := r.tasks.Acquire(ctx, 1); err != nil {
 		return err
@@ -521,7 +529,7 @@ func (p *Plugin) callFresh(ctx context.Context, action string, payload, out any)
 	if err := r.initInstance(callCtx, inst, p.cred()); err != nil {
 		return err
 	}
-	err = inst.call(callCtx, action, payload, out)
+	err = inst.call(callCtx, action, payload, blob, out)
 	if pe, ok := errors.AsType[*pluginError](err); ok {
 		return mapError(pe)
 	}
@@ -553,7 +561,7 @@ func (p *Plugin) broadcast(ctx context.Context, action string, payload any) erro
 		case <-callCtx.Done():
 			return callCtx.Err()
 		}
-		err := inst.call(callCtx, action, payload, nil)
+		err := inst.call(callCtx, action, payload, nil, nil)
 		if err == nil {
 			p.release(inst)
 			continue

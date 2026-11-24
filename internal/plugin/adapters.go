@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"os"
 
@@ -23,7 +22,7 @@ func (a *ProviderAdapter) Match(ctx context.Context, text string) (*provider.Ref
 	var out struct {
 		Ref *provider.Ref `json:"ref"`
 	}
-	if err := a.plugin.call(ctx, "provider.match", map[string]string{"text": text}, &out); err != nil {
+	if err := a.plugin.call(ctx, "provider.match", map[string]string{"text": text}, nil, &out); err != nil {
 		// 匹配失败与出错需要区分：出错时记录日志，否则会被当成"不是链接"而无从排查
 		a.plugin.runtime.log.WithField("plugin", a.plugin.manifest.Name).Warnf("provider.match 失败: %v", err)
 		return nil, false
@@ -38,7 +37,7 @@ func (a *ProviderAdapter) Canonicalize(ctx context.Context, ref provider.Ref) (p
 	var out struct {
 		Ref provider.Ref `json:"ref"`
 	}
-	if err := a.plugin.call(ctx, "provider.canonicalize", map[string]any{"ref": ref}, &out); err != nil {
+	if err := a.plugin.call(ctx, "provider.canonicalize", map[string]any{"ref": ref}, nil, &out); err != nil {
 		return provider.Ref{}, err
 	}
 	return out.Ref, nil
@@ -53,7 +52,7 @@ func (a *ProviderAdapter) Resolve(ctx context.Context, ref provider.Ref) (*provi
 			Reason string `json:"reason"`
 		} `json:"no_audio"`
 	}
-	if err := a.plugin.call(ctx, "provider.resolve", map[string]any{"ref": ref}, &out); err != nil {
+	if err := a.plugin.call(ctx, "provider.resolve", map[string]any{"ref": ref}, nil, &out); err != nil {
 		return out.Track, err
 	}
 	if out.NoAudio != nil {
@@ -68,7 +67,7 @@ func (a *ProviderAdapter) Metadata(ctx context.Context, ref provider.Ref) (*prov
 	var out struct {
 		Track *provider.TrackSummary `json:"track"`
 	}
-	err := a.plugin.call(ctx, "provider.metadata", map[string]any{"ref": ref}, &out)
+	err := a.plugin.call(ctx, "provider.metadata", map[string]any{"ref": ref}, nil, &out)
 	if err == nil {
 		if out.Track == nil {
 			return nil, provider.ErrNoResult
@@ -115,7 +114,7 @@ func (a *ProviderAdapter) Search(ctx context.Context, keyword string, limit, off
 	}
 	err := a.plugin.call(ctx, "provider.search", map[string]any{
 		"keyword": keyword, "limit": limit, "offset": offset,
-	}, &out)
+	}, nil, &out)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -124,7 +123,7 @@ func (a *ProviderAdapter) Search(ctx context.Context, keyword string, limit, off
 
 func (a *ProviderAdapter) Lyrics(ctx context.Context, ref provider.Ref) (*provider.Lyric, error) {
 	var out provider.Lyric
-	if err := a.plugin.call(ctx, "provider.lyrics", map[string]any{"ref": ref}, &out); err != nil {
+	if err := a.plugin.call(ctx, "provider.lyrics", map[string]any{"ref": ref}, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -141,10 +140,7 @@ func (a *RecognizerAdapter) Recognize(ctx context.Context, audio []byte, mime st
 	var out struct {
 		Ref *provider.Ref `json:"ref"`
 	}
-	err := a.plugin.call(ctx, "recognizer.recognize", map[string]string{
-		"audio": base64.StdEncoding.EncodeToString(audio),
-		"mime":  mime,
-	}, &out)
+	err := a.plugin.call(ctx, "recognizer.recognize", map[string]string{"mime": mime}, audio, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -166,13 +162,13 @@ func (a *AuthAdapter) Name() string { return a.plugin.manifest.Name }
 
 func (a *AuthAdapter) Status(ctx context.Context) (provider.AuthStatus, error) {
 	var out provider.AuthStatus
-	err := a.plugin.call(ctx, "auth.status", struct{}{}, &out)
+	err := a.plugin.call(ctx, "auth.status", struct{}{}, nil, &out)
 	return out, err
 }
 
 func (a *AuthAdapter) Begin(ctx context.Context, mode string) (*provider.AuthChallenge, error) {
 	var out provider.AuthChallenge
-	if err := a.plugin.call(ctx, "auth.begin", map[string]string{"mode": mode}, &out); err != nil {
+	if err := a.plugin.call(ctx, "auth.begin", map[string]string{"mode": mode}, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -180,7 +176,7 @@ func (a *AuthAdapter) Begin(ctx context.Context, mode string) (*provider.AuthCha
 
 func (a *AuthAdapter) Poll(ctx context.Context, key string) (*provider.AuthState, error) {
 	var out provider.AuthState
-	if err := a.plugin.call(ctx, "auth.poll", map[string]string{"key": key}, &out); err != nil {
+	if err := a.plugin.call(ctx, "auth.poll", map[string]string{"key": key}, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -188,7 +184,7 @@ func (a *AuthAdapter) Poll(ctx context.Context, key string) (*provider.AuthState
 
 func (a *AuthAdapter) Submit(ctx context.Context, key, token string) (*provider.AuthState, error) {
 	var out provider.AuthState
-	if err := a.plugin.call(ctx, "auth.submit", map[string]string{"key": key, "token": token}, &out); err != nil {
+	if err := a.plugin.call(ctx, "auth.submit", map[string]string{"key": key, "token": token}, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

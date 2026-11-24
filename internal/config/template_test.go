@@ -20,7 +20,7 @@ func TestGenerateTemplate(t *testing.T) {
 			{Key: "token", Type: "string", Default: "", Secret: true, Comment: "访问凭据"},
 			{Key: "region", Type: "string", Default: "cn", Comment: "区域"},
 			{Key: "retries", Type: "int", Default: float64(3)},
-			{Key: "enabled", Type: "bool", Default: true},
+			{Key: "verbose", Type: "bool", Default: true},
 		},
 	}}
 
@@ -35,7 +35,7 @@ func TestGenerateTemplate(t *testing.T) {
 	if !strings.Contains(string(out), "retries = 3") {
 		t.Error("int 默认值应渲染为整数")
 	}
-	if !strings.Contains(string(out), "enabled = true") {
+	if !strings.Contains(string(out), "verbose = true") {
 		t.Error("bool 默认值应渲染为 true")
 	}
 

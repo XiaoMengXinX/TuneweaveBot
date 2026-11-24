@@ -11,15 +11,18 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-var recognizer = &ncm.Client{HTTP: pluginsdk.NewHTTPClient()}
+var recognizeClient = &ncm.Client{HTTP: pluginsdk.NewHTTPClient()}
 
-func recognize(_ *pluginsdk.Context, audio []byte) (any, error) {
-	response, err := recognizer.Recognize(context.Background(), audio)
+// recognizer 实现 pluginsdk.Recognizer。
+type recognizer struct{}
+
+func (recognizer) Recognize(_ *pluginsdk.Context, audio []byte, _ string) (*pluginsdk.Ref, error) {
+	response, err := recognizeClient.Recognize(context.Background(), audio)
 	if err != nil {
 		return nil, err
 	}
 	if response.Code != http.StatusOK {
-		return nil, pluginsdk.Fail("internal", fmt.Sprintf("识曲接口返回错误码 %d", response.Code))
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, fmt.Sprintf("识曲接口返回错误码 %d", response.Code))
 	}
 	var data struct {
 		Result []struct {
@@ -34,7 +37,7 @@ func recognize(_ *pluginsdk.Context, audio []byte) (any, error) {
 		}
 	}
 	if len(data.Result) == 0 || data.Result[0].Song.ID <= 0 {
-		return nil, pluginsdk.Fail("no_result", "识别失败，可能是录音时间太短")
+		return nil, pluginsdk.Fail(pluginsdk.CodeNoResult, "识别失败，可能是录音时间太短")
 	}
-	return map[string]any{"ref": songRef(data.Result[0].Song.ID)}, nil
+	return songRef(data.Result[0].Song.ID), nil
 }

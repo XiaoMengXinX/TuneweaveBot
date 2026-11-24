@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestReleaseDownloads(t *testing.T) {
+func TestEndCallRemovesDownloads(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "demo-dl-x.bin")
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
@@ -15,7 +15,7 @@ func TestReleaseDownloads(t *testing.T) {
 	}
 	s := &instanceState{downloads: []string{path, filepath.Join(dir, "gone.bin")}}
 
-	s.releaseDownloads()
+	s.endCall()
 
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("download not removed: %v", err)

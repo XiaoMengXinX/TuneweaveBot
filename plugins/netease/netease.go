@@ -108,20 +108,20 @@ func (c *apiClient) LyricAndDetail(musicID int) (types.SongLyricData, types.Song
 	return lyric, detail, nil
 }
 
-type searchEndpoint func(utils.RequestData, api.SearchSongConfig) (items []TrackSummary, total, code int, err error)
+type searchEndpoint func(utils.RequestData, api.SearchSongConfig) (items []pluginsdk.TrackSummary, total, code int, err error)
 
 // searchEndpoints 按优先级排列。实测三个接口对同一关键词返回的歌曲与顺序一致，
 // 翻页途中换接口不会导致重复或遗漏。
 var searchEndpoints = [...]searchEndpoint{
-	func(data utils.RequestData, cfg api.SearchSongConfig) ([]TrackSummary, int, int, error) {
+	func(data utils.RequestData, cfg api.SearchSongConfig) ([]pluginsdk.TrackSummary, int, int, error) {
 		res, err := api.SearchSong(data, cfg)
 		return searchSongDataToSummaries(res), res.Result.SongCount, res.Code, err
 	},
-	func(data utils.RequestData, cfg api.SearchSongConfig) ([]TrackSummary, int, int, error) {
+	func(data utils.RequestData, cfg api.SearchSongConfig) ([]pluginsdk.TrackSummary, int, int, error) {
 		res, err := api.SearchSongGet(data, cfg)
 		return searchSongDataToSummaries(res), res.Result.SongCount, res.Code, err
 	},
-	func(data utils.RequestData, cfg api.SearchSongConfig) ([]TrackSummary, int, int, error) {
+	func(data utils.RequestData, cfg api.SearchSongConfig) ([]pluginsdk.TrackSummary, int, int, error) {
 		res, err := api.CloudSearchSong(data, cfg)
 		return cloudSearchDataToSummaries(res), res.Result.SongCount, res.Code, err
 	},
@@ -146,7 +146,7 @@ func (c *apiClient) coolDown(i int, now time.Time) {
 
 // SearchSongs 依次尝试各搜索接口，只有遇到风控才换下一个，并让被限的接口冷却一段时间；
 // 网络错误与其他错误码直接返回。全部接口都在冷却时仍尝试最后一个接口。
-func (c *apiClient) SearchSongs(keyword string, limit, offset int) ([]TrackSummary, int, error) {
+func (c *apiClient) SearchSongs(keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
 	cfg := api.SearchSongConfig{Keyword: keyword, Limit: limit, Offset: offset}
 	data := c.requestData()
 	now := c.now()
@@ -171,7 +171,7 @@ func (c *apiClient) SearchSongs(keyword string, limit, offset int) ([]TrackSumma
 		}
 		c.coolDown(i, now)
 	}
-	return nil, 0, pluginsdk.Fail("rate_limited", lastErr.Error())
+	return nil, 0, pluginsdk.Fail(pluginsdk.CodeRateLimited, lastErr.Error())
 }
 
 func (c *apiClient) ProgramDetail(programID int) (types.ProgramDetailData, error) {

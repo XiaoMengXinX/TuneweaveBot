@@ -28,7 +28,8 @@ func TestManifestValidate(t *testing.T) {
 	}{
 		{"bad name", func(m *Manifest) { m.Name = "Bad Name" }},
 		{"bad code", func(m *Manifest) { m.Code = "TOOLONGCODE" }},
-		{"bad abi", func(m *Manifest) { m.ABI = 2 }},
+		{"bad abi", func(m *Manifest) { m.ABI = 1 }},
+		{"reserved config key", func(m *Manifest) { m.ConfigSchema = []ConfigField{{Key: "proxy", Type: "string"}} }},
 		{"bad capability", func(m *Manifest) { m.Capabilities = []string{"web"} }},
 		{"bad command name", func(m *Manifest) { m.Commands = []Command{{Name: "Bad", Description: "示例描述"}} }},
 		{"short description", func(m *Manifest) { m.Commands = []Command{{Name: "ok", Description: "ab"}} }},
@@ -70,7 +71,7 @@ func TestManifestValidate(t *testing.T) {
 	m.ConfigSchema = []ConfigField{
 		{Key: "token", Type: "string", Default: "", Secret: true},
 		{Key: "retries", Type: "int", Default: float64(3)},
-		{Key: "enabled", Type: "bool", Default: true},
+		{Key: "verbose", Type: "bool", Default: true},
 	}
 	if err := m.validate(); err != nil {
 		t.Errorf("valid config schema: %v", err)

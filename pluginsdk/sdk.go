@@ -1,33 +1,44 @@
 // Package pluginsdk 是 TuneweaveBot WASM 插件的 Go SDK。
 //
-// 插件作者只需实现一个 Handler 并在 init 中调用 Main（c-shared reactor
-// 不会执行 main，init 会在宿主调用 _initialize 时运行）：
+// 插件实现 Provider 等接口，在 init 中调用 Register（c-shared reactor 不会执行
+// main，init 在宿主实例化时运行）：
 //
-//	func init() { pluginsdk.Main(handle) }
+//	func init() {
+//		pluginsdk.Register(pluginsdk.Plugin{
+//			Manifest: pluginsdk.Manifest{Name: "foo", DisplayName: "Foo", Version: "1.0.0", Code: "foo"},
+//			Provider: provider{},
+//		})
+//	}
+//
 //	func main() {}
 //
-// 宿主通过 ABI v1 的 JSON envelope 调用插件；插件通过 Context 访问
-// 日志、HTTP、KV、配置等宿主能力。
+// 插件通过 Context 使用日志、KV、配置和媒体写入等宿主能力，HTTP 请求用
+// NewHTTPClient 返回的 http.Client 发出。
 package pluginsdk
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
 
-// ABI 是当前插件协议版本。
-const ABI = 1
+// ABI 是插件协议版本。
+const ABI = 2
 
-// Request 是宿主调用插件时传入的 envelope。
-type Request struct {
-	ABI     int             `json:"abi"`
-	Action  string          `json:"action"`
-	Payload json.RawMessage `json:"payload,omitempty"`
-}
+// 插件错误码，宿主据此决定给用户的提示。
+const (
+	CodeNoResult       = "no_result"
+	CodeNotFound       = "not_found"
+	CodeUnsupported    = "unsupported"
+	CodeAuthRequired   = "auth_required"
+	CodeRateLimited    = "rate_limited"
+	CodeInvalidRequest = "invalid_request"
+	CodeInternal       = "internal"
+)
 
-// Error 是插件返回给宿主的错误。
+// Error 是带错误码的插件错误。Message 只写入宿主日志，不展示给用户。
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -35,174 +46,249 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
-// Response 是插件返回给宿主的 envelope。
-type Response struct {
+// Fail 构造带错误码的插件错误；接口方法返回的其他错误按 CodeInternal 上报。
+func Fail(code, message string) error { return &Error{Code: code, Message: message} }
+
+// Provider 是点歌能力，实现 Match 与 Resolve 即可点歌。搜索、歌词等能力
+// 通过同时实现 Searcher、LyricsProvider、MetadataProvider、Canonicalizer 提供。
+type Provider interface {
+	// Match 从用户输入中识别资源引用，无法识别时返回 nil。宿主对每条消息都会调用，
+	// 只做本地解析，短链跳转以外不发起网络请求。
+	Match(c *Context, text string) (*Ref, error)
+	// Resolve 返回歌曲元数据与音频。拿不到音频时返回 Track 和 *NoAudio 错误，
+	// 宿主仍会展示元数据。
+	Resolve(c *Context, ref Ref) (*Track, error)
+}
+
+// Searcher 是 Provider 的可选能力：按关键词搜索，total 为结果总数。
+type Searcher interface {
+	Search(c *Context, keyword string, limit, offset int) (items []TrackSummary, total int, err error)
+}
+
+// LyricsProvider 是 Provider 的可选能力：获取歌词。
+type LyricsProvider interface {
+	Lyrics(c *Context, ref Ref) (*Lyric, error)
+}
+
+// MetadataProvider 是 Provider 的可选能力：只获取展示用元数据。未实现时宿主改用
+// Resolve，Resolve 需要下载或解密音频的插件应当实现它。
+type MetadataProvider interface {
+	Metadata(c *Context, ref Ref) (*TrackSummary, error)
+}
+
+// Canonicalizer 是 Provider 的可选能力：把节目、电台等子资源归一成可缓存的
+// 歌曲 Ref。未实现时 Ref 原样使用。
+type Canonicalizer interface {
+	Canonicalize(c *Context, ref Ref) (Ref, error)
+}
+
+// Recognizer 是听歌识曲能力。
+type Recognizer interface {
+	// Recognize 识别一段音频，没有结果时返回 nil。
+	Recognize(c *Context, audio []byte, mime string) (*Ref, error)
+}
+
+// Authenticator 是登录能力。Begin 返回的 AuthChallenge.Type 决定后续交互：
+// AuthQR 与 AuthLink 需要同时实现 AuthPoller，AuthToken 需要实现 AuthSubmitter。
+type Authenticator interface {
+	// Status 报告当前凭据是否有效。网络错误应作为 error 返回，宿主不会据此判定失效。
+	Status(c *Context) (AuthStatus, error)
+	// Begin 发起登录；mode 为 "token" 时用户要求用 token 登录，否则为空。
+	Begin(c *Context, mode string) (*AuthChallenge, error)
+	// Apply 让当前实例改用新凭据。宿主对每个实例各调用一次，应同时写入 KV，
+	// 使重建的实例在 Init 中读到它。
+	Apply(c *Context, credential string) error
+}
+
+// AuthPoller 查询二维码或链接登录的进度。
+type AuthPoller interface {
+	Poll(c *Context, key string) (*AuthState, error)
+}
+
+// AuthSubmitter 校验用户提交的 token。
+type AuthSubmitter interface {
+	Submit(c *Context, key, token string) (*AuthState, error)
+}
+
+// Plugin 是插件的全部内容，未使用的能力留空。
+type Plugin struct {
+	Manifest Manifest
+	// Init 在每个实例创建后调用一次，用于读取配置和凭据。credential 是宿主记录的
+	// 最近一次登录凭据，没有时为空。
+	Init       func(c *Context, credential string) error
+	Provider   Provider
+	Recognizer Recognizer
+	Auth       Authenticator
+}
+
+var registered *Plugin
+
+// Register 注册插件，须在 init 中调用一次。
+func Register(p Plugin) { registered = &p }
+
+type request struct {
+	ABI     int             `json:"abi"`
+	Action  string          `json:"action"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type response struct {
 	OK    bool            `json:"ok"`
 	Data  json.RawMessage `json:"data,omitempty"`
 	Error *Error          `json:"error,omitempty"`
 }
 
-// Handler 处理一次宿主调用；返回的数据会被编码为 JSON。
-type Handler func(*Context) (any, error)
+func init() { hostlink.Handle = handle }
 
-var handler Handler
-
-// Main 注册插件入口。
-func Main(h Handler) { handler = h }
-
-// Handle 是供 wasm 导出层和单测使用的同步入口。
-func Handle(input []byte) (out []byte) {
-	// 命名返回值配合 defer recover，插件 panic 时也能把错误返回给宿主
+// handle 处理一次宿主调用，input 是请求信封，blob 是随请求传递的原始字节。
+func handle(input, blob []byte) (out []byte) {
+	// 插件 panic 时也把错误返回给宿主
 	defer func() {
 		if r := recover(); r != nil {
-			out = marshal(Response{Error: &Error{Code: "internal", Message: fmt.Sprint(r)}})
+			out = failure(CodeInternal, fmt.Sprint(r))
 		}
 	}()
 
-	var req Request
+	var req request
 	if err := json.Unmarshal(input, &req); err != nil {
-		return marshal(Response{Error: &Error{Code: "invalid_request", Message: err.Error()}})
+		return failure(CodeInvalidRequest, err.Error())
 	}
 	if req.ABI != ABI {
-		return marshal(Response{Error: &Error{Code: "invalid_request", Message: fmt.Sprintf("unsupported abi %d", req.ABI)}})
+		return failure(CodeInvalidRequest, fmt.Sprintf("unsupported abi %d", req.ABI))
 	}
-	if handler == nil {
-		return marshal(Response{Error: &Error{Code: "internal", Message: "plugin handler not registered"}})
+	if registered == nil {
+		return failure(CodeInternal, "plugin not registered")
 	}
-
-	data, err := handler(&Context{action: req.Action, payload: req.Payload})
+	data, err := registered.dispatch(req.Action, req.Payload, blob)
 	if err != nil {
-		code := "internal"
-		var pluginErr *Error
-		if errors.As(err, &pluginErr) {
+		code := CodeInternal
+		if pluginErr, ok := errors.AsType[*Error](err); ok {
 			code = pluginErr.Code
 		}
-		return marshal(Response{Error: &Error{Code: code, Message: err.Error()}})
+		return failure(code, err.Error())
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return marshal(Response{Error: &Error{Code: "internal", Message: err.Error()}})
+		return failure(CodeInternal, err.Error())
 	}
-	return marshal(Response{OK: true, Data: raw})
+	out, _ = json.Marshal(response{OK: true, Data: raw})
+	return out
 }
 
-func marshal(v Response) []byte {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return []byte(`{"ok":false,"error":{"code":"internal","message":"encode response"}}`)
-	}
-	return raw
+func failure(code, message string) []byte {
+	out, _ := json.Marshal(response{Error: &Error{Code: code, Message: message}})
+	return out
 }
 
-// Fail 构造带错误码的插件错误。
-func Fail(code, message string) error { return &Error{Code: code, Message: message} }
+type empty struct{}
 
-// ErrHostUnavailable 表示当前不是 wasm 运行时，宿主能力不可用。
-var ErrHostUnavailable = errors.New("pluginsdk: host calls are only available in wasm")
-
-// hostCallFn 由 wasm 构建注册；非 wasm 构建保持 nil，便于纯逻辑单测。
-var hostCallFn func(name string, req any, out any) error
-
-// callHost 调用宿主能力并把 data 解码到 out。
-func callHost(name string, req, out any) error {
-	if hostCallFn == nil {
-		return ErrHostUnavailable
+func (p *Plugin) dispatch(action string, payload, blob []byte) (any, error) {
+	var in struct {
+		Text       string `json:"text"`
+		Ref        Ref    `json:"ref"`
+		Keyword    string `json:"keyword"`
+		Limit      int    `json:"limit"`
+		Offset     int    `json:"offset"`
+		Mime       string `json:"mime"`
+		Mode       string `json:"mode"`
+		Key        string `json:"key"`
+		Token      string `json:"token"`
+		Credential string `json:"credential"`
 	}
-	return hostCallFn(name, req, out)
+	if len(payload) != 0 {
+		if err := json.Unmarshal(payload, &in); err != nil {
+			return nil, Fail(CodeInvalidRequest, err.Error())
+		}
+	}
+	c := &Context{}
+
+	switch action {
+	case "manifest":
+		return p.manifest(), nil
+	case "init":
+		if p.Init == nil {
+			return empty{}, nil
+		}
+		return empty{}, p.Init(c, in.Credential)
+	}
+
+	if p.Provider != nil {
+		switch action {
+		case "provider.match":
+			ref, err := p.Provider.Match(c, in.Text)
+			return map[string]*Ref{"ref": ref}, err
+		case "provider.resolve":
+			track, err := p.Provider.Resolve(c, in.Ref)
+			if noAudio, ok := errors.AsType[*NoAudio](err); ok && track != nil {
+				return map[string]any{"track": track, "no_audio": noAudio}, nil
+			}
+			return map[string]*Track{"track": track}, err
+		case "provider.canonicalize":
+			ref := in.Ref
+			var err error
+			if impl, ok := p.Provider.(Canonicalizer); ok {
+				ref, err = impl.Canonicalize(c, ref)
+			}
+			return map[string]Ref{"ref": ref}, err
+		case "provider.metadata":
+			if impl, ok := p.Provider.(MetadataProvider); ok {
+				track, err := impl.Metadata(c, in.Ref)
+				return map[string]*TrackSummary{"track": track}, err
+			}
+		case "provider.search":
+			if impl, ok := p.Provider.(Searcher); ok {
+				items, total, err := impl.Search(c, in.Keyword, in.Limit, in.Offset)
+				return map[string]any{"items": items, "total": total}, err
+			}
+		case "provider.lyrics":
+			if impl, ok := p.Provider.(LyricsProvider); ok {
+				return impl.Lyrics(c, in.Ref)
+			}
+		}
+	}
+	if p.Recognizer != nil && action == "recognizer.recognize" {
+		ref, err := p.Recognizer.Recognize(c, blob, in.Mime)
+		return map[string]*Ref{"ref": ref}, err
+	}
+	if p.Auth != nil {
+		switch action {
+		case "auth.status":
+			return p.Auth.Status(c)
+		case "auth.begin":
+			return p.Auth.Begin(c, in.Mode)
+		case "auth.apply":
+			return empty{}, p.Auth.Apply(c, in.Credential)
+		case "auth.poll":
+			if impl, ok := p.Auth.(AuthPoller); ok {
+				return impl.Poll(c, in.Key)
+			}
+		case "auth.submit":
+			if impl, ok := p.Auth.(AuthSubmitter); ok {
+				return impl.Submit(c, in.Key, in.Token)
+			}
+		}
+	}
+	return nil, Fail(CodeUnsupported, "unsupported action "+action)
 }
 
-// Context 是一次调用的上下文。
-type Context struct {
-	action  string
-	payload json.RawMessage
-}
-
-// Action 返回宿主请求的动作名。
-func (c *Context) Action() string { return c.action }
-
-// Decode 把 payload 解码到 v。
-func (c *Context) Decode(v any) error {
-	if len(c.payload) == 0 {
-		return nil
+// manifest 补上协议版本，并按实现的接口填写能力列表。
+func (p *Plugin) manifest() any {
+	capabilities := []string{}
+	if p.Provider != nil {
+		capabilities = append(capabilities, "provider")
 	}
-	return json.Unmarshal(c.payload, v)
-}
-
-// Log 写一条宿主日志。
-func (c *Context) Log(level, message string) {
-	_ = callHost("log", map[string]string{"level": level, "message": message}, nil)
-}
-
-// HTTP 执行一次宿主代理的 HTTP 请求。
-func (c *Context) HTTP(req HTTPRequest) (*HTTPResponse, error) {
-	return hostHTTP(req)
-}
-
-// KVGet 读取插件命名空间中的键。
-func (c *Context) KVGet(key string) ([]byte, bool, error) {
-	var out struct {
-		Value []byte `json:"value"`
-		Found bool   `json:"found"`
+	if p.Recognizer != nil {
+		capabilities = append(capabilities, "recognizer")
 	}
-	if err := callHost("kv.get", map[string]string{"key": key}, &out); err != nil {
-		return nil, false, err
+	if p.Auth != nil {
+		capabilities = append(capabilities, "auth")
 	}
-	return out.Value, out.Found, nil
-}
-
-// KVSet 写入插件命名空间中的键。
-func (c *Context) KVSet(key string, value []byte) error {
-	return callHost("kv.set", map[string]any{"key": key, "value": value}, nil)
-}
-
-// KVDelete 删除键。
-func (c *Context) KVDelete(key string) error {
-	return callHost("kv.delete", map[string]string{"key": key}, nil)
-}
-
-// KVList 列出命名空间中的键。
-func (c *Context) KVList() ([]string, error) {
-	var out struct {
-		Keys []string `json:"keys"`
+	if p.Manifest.Media {
+		capabilities = append(capabilities, "media")
 	}
-	if err := callHost("kv.list", struct{}{}, &out); err != nil {
-		return nil, err
-	}
-	return out.Keys, nil
-}
-
-// Config 把插件配置解码到 v。
-func (c *Context) Config(v any) error {
-	var out struct {
-		Config json.RawMessage `json:"config"`
-	}
-	if err := callHost("config.get", struct{}{}, &out); err != nil {
-		return err
-	}
-	if len(out.Config) == 0 {
-		return nil
-	}
-	return json.Unmarshal(out.Config, v)
-}
-
-// Now 返回宿主当前时间。
-func (c *Context) Now() time.Time {
-	var out struct {
-		UnixNano int64 `json:"unix_nano"`
-	}
-	if err := callHost("time.now", struct{}{}, &out); err != nil {
-		return time.Now()
-	}
-	return time.Unix(0, out.UnixNano)
-}
-
-// Random 返回 n 字节随机数。
-func (c *Context) Random(n int) ([]byte, error) {
-	var out struct {
-		Data []byte `json:"data"`
-	}
-	if err := callHost("random", map[string]int{"n": n}, &out); err != nil {
-		return nil, err
-	}
-	return out.Data, nil
+	return struct {
+		Manifest
+		ABI          int      `json:"abi"`
+		Capabilities []string `json:"capabilities"`
+	}{p.Manifest, ABI, capabilities}
 }

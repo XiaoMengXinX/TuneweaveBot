@@ -3,7 +3,6 @@ package plugin
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,63 +23,6 @@ type mediaSink struct {
 	path    string
 	file    *os.File
 	written int64
-}
-
-// dispatchMedia 处理 media.open/write/close/abort，仅在插件声明 media 能力时可用。
-func (s *instanceState) dispatchMedia(name string, req []byte) ([]byte, error) {
-	if !s.mediaCapable {
-		return nil, fmt.Errorf("plugin %s lacks media capability", s.plugin)
-	}
-	switch name {
-	case "media.open":
-		var in struct {
-			Ext string `json:"ext"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		token, err := s.mediaOpen(in.Ext)
-		if err != nil {
-			return nil, err
-		}
-		return okResponse(map[string]any{"token": token})
-
-	case "media.write":
-		var in struct {
-			Token string `json:"token"`
-			Chunk []byte `json:"chunk"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		if err := s.mediaWrite(in.Token, in.Chunk); err != nil {
-			return nil, err
-		}
-		return okResponse(map[string]any{})
-
-	case "media.close":
-		var in struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		if err := s.mediaClose(in.Token); err != nil {
-			return nil, err
-		}
-		return okResponse(map[string]any{})
-
-	case "media.abort":
-		var in struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		s.mediaAbort(in.Token)
-		return okResponse(map[string]any{})
-	}
-	return nil, fmt.Errorf("unknown media call %q", name)
 }
 
 func (s *instanceState) mediaOpen(ext string) (string, error) {

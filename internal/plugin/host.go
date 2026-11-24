@@ -3,7 +3,6 @@ package plugin
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -41,27 +41,29 @@ type instanceState struct {
 	downloader   *fetch.Downloader
 	allowPrivate bool
 
+	// streams 是本次调用中尚未读完的 HTTP 响应体，插件经 host.read 按需读取。
+	streams    map[uint32]*httpStream
+	lastStream uint32
+
 	// pending 暂存一次因缓冲区不足未能写回的响应，等待插件扩容后用 host.take 取走。
 	// 每个实例同一时刻只有一个在途 host.call，无需加锁。
 	pending []byte
 }
 
-type hostHTTPRequest struct {
-	Method    string              `json:"method"`
-	URL       string              `json:"url"`
-	Headers   map[string][]string `json:"headers,omitempty"`
-	Body      []byte              `json:"body,omitempty"`
-	TimeoutMS int                 `json:"timeout_ms,omitempty"`
+// endCall 释放一次插件调用期间占用的宿主资源。
+func (s *instanceState) endCall() {
+	for id := range s.streams {
+		s.closeStream(id)
+	}
+	for _, path := range s.downloads {
+		_ = os.Remove(path)
+	}
+	s.downloads = s.downloads[:0]
 }
 
-type hostHTTPResponse struct {
-	Status  int                 `json:"status"`
-	Headers map[string][]string `json:"headers,omitempty"`
-	Body    []byte              `json:"body,omitempty"`
-}
-
-// hostCall 是导入到插件的 host.call 实现。
-func (r *Runtime) hostCall(ctx context.Context, m api.Module, namePtr, nameLen, reqPtr, reqLen, respPtr, respCap uint32) int64 {
+// hostCall 是导入到插件的 host.call 实现。blob 是随请求传递的原始字节，
+// 只在本次调用期间有效。
+func (r *Runtime) hostCall(ctx context.Context, m api.Module, namePtr, nameLen, reqPtr, reqLen, blobPtr, blobLen, respPtr, respCap uint32) int64 {
 	rawState, ok := r.states.Load(m.Name())
 	if !ok {
 		return -1
@@ -86,12 +88,36 @@ func (r *Runtime) hostCall(ctx context.Context, m api.Module, namePtr, nameLen, 
 	if !ok {
 		return -1
 	}
+	blob, ok := m.Memory().Read(blobPtr, blobLen)
+	if !ok {
+		return -1
+	}
 
-	data, err := state.dispatch(ctx, name, reqBytes)
+	data, err := state.dispatch(ctx, name, reqBytes, blob)
 	if err != nil {
 		data, _ = json.Marshal(response{Error: &pluginError{Code: "internal", Message: err.Error()}})
 	}
 	return writeResponse(m, state, respPtr, respCap, data)
+}
+
+// hostRead 是导入到插件的 host.read 实现：把流中的字节直接读进插件内存，
+// 返回读到的字节数，0 表示流结束，-1 表示出错。
+func (r *Runtime) hostRead(_ context.Context, m api.Module, stream, bufPtr, bufCap uint32) int32 {
+	rawState, ok := r.states.Load(m.Name())
+	if !ok {
+		return -1
+	}
+	state := rawState.(*instanceState)
+	buf, ok := m.Memory().Read(bufPtr, bufCap)
+	if !ok {
+		return -1
+	}
+	n, err := state.readStream(stream, buf)
+	if err != nil {
+		state.logDebug("读取 HTTP 响应体失败: %v", err)
+		return -1
+	}
+	return int32(n)
 }
 
 func writeResponse(m api.Module, state *instanceState, respPtr, respCap uint32, data []byte) int64 {
@@ -112,37 +138,51 @@ func writeResponse(m api.Module, state *instanceState, respPtr, respCap uint32, 
 	return int64(len(data))
 }
 
-func (s *instanceState) dispatch(ctx context.Context, name string, req []byte) ([]byte, error) {
+func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []byte) ([]byte, error) {
+	var in struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+		Key     string `json:"key"`
+		Stream  uint32 `json:"stream"`
+		Ext     string `json:"ext"`
+		Token   string `json:"token"`
+	}
 	switch name {
-	case "log":
-		var in struct {
-			Level   string `json:"level"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		s.logf(in.Level, in.Message)
-		return okResponse(map[string]any{})
-
 	case "http.request":
 		var in hostHTTPRequest
 		if err := json.Unmarshal(req, &in); err != nil {
 			return nil, err
 		}
-		out, err := s.httpRequest(ctx, in)
+		out, err := s.httpRequest(ctx, in, blob)
 		if err != nil {
 			return nil, err
 		}
 		return okResponse(out)
-
-	case "kv.get":
-		var in struct {
-			Key string `json:"key"`
-		}
+	case "media.download":
+		var in mediaDownloadRequest
 		if err := json.Unmarshal(req, &in); err != nil {
 			return nil, err
 		}
+		out, err := s.mediaDownload(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return okResponse(out)
+	}
+	if err := json.Unmarshal(req, &in); err != nil {
+		return nil, err
+	}
+
+	switch name {
+	case "log":
+		s.logf(in.Level, in.Message)
+		return okResponse(struct{}{})
+
+	case "stream.close":
+		s.closeStream(in.Stream)
+		return okResponse(struct{}{})
+
+	case "kv.get":
 		value, found, err := s.kv.PluginKVGet(s.plugin, in.Key)
 		if err != nil {
 			return nil, err
@@ -150,29 +190,16 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req []byte) (
 		return okResponse(map[string]any{"value": value, "found": found})
 
 	case "kv.set":
-		var in struct {
-			Key   string `json:"key"`
-			Value []byte `json:"value"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
+		if err := s.kv.PluginKVSet(s.plugin, in.Key, bytes.Clone(blob)); err != nil {
 			return nil, err
 		}
-		if err := s.kv.PluginKVSet(s.plugin, in.Key, in.Value); err != nil {
-			return nil, err
-		}
-		return okResponse(map[string]any{})
+		return okResponse(struct{}{})
 
 	case "kv.delete":
-		var in struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
 		if err := s.kv.PluginKVDelete(s.plugin, in.Key); err != nil {
 			return nil, err
 		}
-		return okResponse(map[string]any{})
+		return okResponse(struct{}{})
 
 	case "kv.list":
 		keys, err := s.kv.PluginKVList(s.plugin)
@@ -188,38 +215,29 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req []byte) (
 		}
 		return okResponse(map[string]any{"config": config})
 
-	case "time.now":
-		return okResponse(map[string]any{"unix_nano": time.Now().UnixNano()})
-
-	case "random":
-		var in struct {
-			N int `json:"n"`
-		}
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
-		}
-		if in.N <= 0 || in.N > 1<<20 {
-			return nil, fmt.Errorf("invalid random size %d", in.N)
-		}
-		buf := make([]byte, in.N)
-		if _, err := rand.Read(buf); err != nil {
-			return nil, err
-		}
-		return okResponse(map[string]any{"data": buf})
-
 	case "media.open", "media.write", "media.close", "media.abort":
-		return s.dispatchMedia(name, req)
-
-	case "media.download":
-		var in mediaDownloadRequest
-		if err := json.Unmarshal(req, &in); err != nil {
-			return nil, err
+		if !s.mediaCapable {
+			return nil, fmt.Errorf("plugin %s lacks media capability", s.plugin)
 		}
-		out, err := s.mediaDownload(ctx, in)
-		if err != nil {
-			return nil, err
+		switch name {
+		case "media.open":
+			token, err := s.mediaOpen(in.Ext)
+			if err != nil {
+				return nil, err
+			}
+			return okResponse(map[string]any{"token": token})
+		case "media.write":
+			if err := s.mediaWrite(in.Token, blob); err != nil {
+				return nil, err
+			}
+		case "media.close":
+			if err := s.mediaClose(in.Token); err != nil {
+				return nil, err
+			}
+		case "media.abort":
+			s.mediaAbort(in.Token)
 		}
-		return okResponse(out)
+		return okResponse(struct{}{})
 
 	default:
 		return nil, fmt.Errorf("unknown host call %q", name)
@@ -257,7 +275,28 @@ func logURL(u *url.URL) string {
 	return u.Scheme + "://" + u.Host + u.Path
 }
 
-func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest) (*hostHTTPResponse, error) {
+type hostHTTPRequest struct {
+	Method    string              `json:"method"`
+	URL       string              `json:"url"`
+	Headers   map[string][]string `json:"headers,omitempty"`
+	TimeoutMS int                 `json:"timeout_ms,omitempty"`
+}
+
+type hostHTTPResponse struct {
+	Status  int                 `json:"status"`
+	Headers map[string][]string `json:"headers,omitempty"`
+	Stream  uint32              `json:"stream"`
+}
+
+// httpStream 是一个尚未读完的 HTTP 响应体。
+type httpStream struct {
+	body   io.ReadCloser
+	cancel context.CancelFunc
+	read   int64
+}
+
+// httpRequest 发出请求并返回状态与响应头，响应体留在宿主，由插件经 host.read 读取。
+func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, body []byte) (*hostHTTPResponse, error) {
 	u, err := url.Parse(in.URL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid url: %w", err)
@@ -273,8 +312,17 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest) (*h
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequestWithContext(ctx, method, in.URL, bytes.NewReader(in.Body))
+	// 请求与响应体的读取共用一个 ctx，流关闭时取消
+	var cancel context.CancelFunc
+	if in.TimeoutMS > 0 {
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(in.TimeoutMS)*time.Millisecond)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	// 传输层可能在本次宿主调用返回后继续发送请求体，那时插件内存已可复用，所以复制一份
+	req, err := http.NewRequestWithContext(ctx, method, in.URL, bytes.NewReader(bytes.Clone(body)))
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	for key, values := range in.Headers {
@@ -286,13 +334,10 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest) (*h
 		}
 	}
 
-	client := *s.httpClient
-	if in.TimeoutMS > 0 {
-		client.Timeout = time.Duration(in.TimeoutMS) * time.Millisecond
-	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
+		cancel()
 		s.logDebug("HTTP %s %s 失败，耗时 %s: %v", req.Method, logURL(u), time.Since(start).Round(time.Millisecond), err)
 		// 插件的 http.Client 会再加上方法与地址，这里只回传底层原因
 		if ue, ok := errors.AsType[*url.Error](err); ok {
@@ -300,23 +345,51 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest) (*h
 		}
 		return nil, err
 	}
-	defer resp.Body.Close()
+	s.logDebug("HTTP %s %s -> %d，耗时 %s", req.Method, logURL(u), resp.StatusCode, time.Since(start).Round(time.Millisecond))
 
-	limit := s.maxHTTPBytes
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
+	if s.streams == nil {
+		s.streams = map[uint32]*httpStream{}
 	}
-	s.logDebug("HTTP %s %s -> %d，%d 字节，耗时 %s", req.Method, logURL(u), resp.StatusCode, len(body), time.Since(start).Round(time.Millisecond))
-	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("response exceeds %d bytes", limit)
-	}
+	s.lastStream++
+	s.streams[s.lastStream] = &httpStream{body: resp.Body, cancel: cancel}
+	return &hostHTTPResponse{Status: resp.StatusCode, Headers: resp.Header, Stream: s.lastStream}, nil
+}
 
-	headers := make(map[string][]string, len(resp.Header))
-	for key, values := range resp.Header {
-		headers[key] = append([]string(nil), values...)
+// readStream 把响应体读进 buf，读到结尾时返回 0 并释放流。
+// 单个响应体累计超过 maxHTTPBytes 时报错。
+func (s *instanceState) readStream(id uint32, buf []byte) (int, error) {
+	stream, ok := s.streams[id]
+	if !ok {
+		return 0, fmt.Errorf("unknown stream %d", id)
 	}
-	return &hostHTTPResponse{Status: resp.StatusCode, Headers: headers, Body: body}, nil
+	for {
+		n, err := stream.body.Read(buf)
+		stream.read += int64(n)
+		if stream.read > s.maxHTTPBytes {
+			s.closeStream(id)
+			return 0, fmt.Errorf("response exceeds %d bytes", s.maxHTTPBytes)
+		}
+		if n > 0 {
+			return n, nil
+		}
+		if err != nil {
+			s.closeStream(id)
+			if err == io.EOF {
+				return 0, nil
+			}
+			return 0, err
+		}
+	}
+}
+
+func (s *instanceState) closeStream(id uint32) {
+	stream, ok := s.streams[id]
+	if !ok {
+		return
+	}
+	delete(s.streams, id)
+	_ = stream.body.Close()
+	stream.cancel()
 }
 
 func hostAllowed(host string, allowed []string) bool {

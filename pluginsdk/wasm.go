@@ -4,117 +4,86 @@ package pluginsdk
 
 import (
 	"encoding/binary"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"sync"
 	"unsafe"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
 
-// 宿主调用：响应缓冲区由插件预先分配，宿主直接写入，避免在宿主调用期间回调插件。
+// hostCall 执行一次宿主调用，返回写入 resp 的字节数。响应缓冲区由插件分配，
+// 宿主在调用期间不回调插件。返回 -2 表示缓冲区不足，所需长度写在 resp 的前 8 字节。
 //
 //go:wasmimport host call
-//go:noescape
-func hostCall(namePtr, nameLen, reqPtr, reqLen, respPtr, respCap uint32) int64
+func hostCall(name unsafe.Pointer, nameLen uint32, req unsafe.Pointer, reqLen uint32, blob unsafe.Pointer, blobLen uint32, resp unsafe.Pointer, respCap uint32) int64
 
-var (
-	pinnedMu sync.Mutex
-	pinned   = map[uint32][]byte{}
-)
+// hostRead 从宿主的流读取字节到 buf，返回读到的字节数，0 表示流结束，负数表示出错。
+//
+//go:wasmimport host read
+func hostRead(stream uint32, buf unsafe.Pointer, bufCap uint32) int32
+
+// pinned 持有宿主正在使用的缓冲区，避免被 GC 回收。
+var pinned = map[uint32][]byte{}
 
 //go:wasmexport alloc
 func alloc(size uint32) uint32 {
-	if size == 0 {
-		size = 1
-	}
-	b := make([]byte, size)
+	b := make([]byte, max(size, 1))
 	ptr := uint32(uintptr(unsafe.Pointer(&b[0])))
-	pinnedMu.Lock()
 	pinned[ptr] = b
-	pinnedMu.Unlock()
 	return ptr
 }
 
 //go:wasmexport dealloc
-func dealloc(ptr, size uint32) {
-	pinnedMu.Lock()
+func dealloc(ptr uint32) {
 	delete(pinned, ptr)
-	pinnedMu.Unlock()
 }
 
+// handleExport 处理一次宿主调用，返回响应的 ptr | len<<32，宿主读取后用 dealloc 释放。
+//
 //go:wasmexport handle
-func handle(ptr, size uint32) uint64 {
-	input := readMemory(ptr, size)
-	out := Handle(input)
+func handleExport(reqPtr, reqLen, blobPtr, blobLen uint32) uint64 {
+	out := handle(pinned[reqPtr][:reqLen], pinned[blobPtr][:blobLen])
 	outPtr := alloc(uint32(len(out)))
-	copy(readMemory(outPtr, uint32(len(out))), out)
+	copy(pinned[outPtr], out)
 	return uint64(outPtr) | uint64(len(out))<<32
 }
 
-func init() {
-	hostCallFn = wasmHostCall
+func init() { hostlink.Current = wasmHost{} }
+
+type wasmHost struct{}
+
+// respCap 是宿主响应的初始缓冲区大小，够用于绝大多数响应。
+const respCap = 4 << 10
+
+var errStreamRead = errors.New("pluginsdk: reading response body from host failed")
+
+func (wasmHost) Call(name string, req, blob []byte) ([]byte, error) {
+	resp := make([]byte, respCap)
+	n := call(name, req, blob, resp)
+	if n == -2 {
+		// 结果已暂存在宿主，扩容后用 host.take 取回，原调用不会重复执行
+		resp = make([]byte, binary.LittleEndian.Uint64(resp))
+		n = call("host.take", nil, nil, resp)
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("pluginsdk: host call %q failed", name)
+	}
+	return resp[:n], nil
 }
 
-func readMemory(ptr, size uint32) []byte {
-	if size == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(uintptr(ptr))), size)
+func call(name string, req, blob, resp []byte) int64 {
+	return hostCall(
+		unsafe.Pointer(unsafe.StringData(name)), uint32(len(name)),
+		unsafe.Pointer(unsafe.SliceData(req)), uint32(len(req)),
+		unsafe.Pointer(unsafe.SliceData(blob)), uint32(len(blob)),
+		unsafe.Pointer(unsafe.SliceData(resp)), uint32(len(resp)),
+	)
 }
 
-func wasmHostCall(name string, req, out any) error {
-	reqBytes, err := json.Marshal(req)
-	if err != nil {
-		return err
+func (wasmHost) Read(stream uint32, p []byte) (int, error) {
+	n := hostRead(stream, unsafe.Pointer(unsafe.SliceData(p)), uint32(len(p)))
+	if n < 0 {
+		return 0, errStreamRead
 	}
-	nameBytes := []byte(name)
-
-	respCap := uint32(64 * 1024)
-	// 第一次调用执行动作本身；若缓冲区不足，第二次改用 host.take 取回已暂存的
-	// 结果，不重新执行动作，避免 HTTP 等带副作用的调用被执行两次。
-	callName := nameBytes
-	for range 2 {
-		namePtr := alloc(uint32(len(callName)))
-		copy(readMemory(namePtr, uint32(len(callName))), callName)
-		reqPtr := alloc(uint32(len(reqBytes)))
-		copy(readMemory(reqPtr, uint32(len(reqBytes))), reqBytes)
-		respPtr := alloc(respCap)
-
-		n := hostCall(namePtr, uint32(len(callName)), reqPtr, uint32(len(reqBytes)), respPtr, respCap)
-
-		dealloc(namePtr, uint32(len(callName)))
-		dealloc(reqPtr, uint32(len(reqBytes)))
-
-		if n == -2 {
-			need := binary.LittleEndian.Uint64(readMemory(respPtr, 8))
-			dealloc(respPtr, respCap)
-			if need == 0 || need > 1<<28 {
-				return fmt.Errorf("invalid host response size %d", need)
-			}
-			respCap = uint32(need)
-			callName = []byte("host.take")
-			continue
-		}
-		if n < 0 {
-			dealloc(respPtr, respCap)
-			return fmt.Errorf("host call %q failed", name)
-		}
-		raw := append([]byte(nil), readMemory(respPtr, uint32(n))...)
-		dealloc(respPtr, respCap)
-
-		var resp Response
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return err
-		}
-		if !resp.OK {
-			if resp.Error == nil {
-				return fmt.Errorf("host call %q failed", name)
-			}
-			return resp.Error
-		}
-		if out != nil && len(resp.Data) != 0 {
-			return json.Unmarshal(resp.Data, out)
-		}
-		return nil
-	}
-	return fmt.Errorf("host call %q response too large", name)
+	return int(n), nil
 }

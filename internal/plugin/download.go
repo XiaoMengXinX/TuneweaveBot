@@ -39,7 +39,7 @@ func downloadProgressFrom(ctx context.Context) func(DownloadProgress) {
 }
 
 // mediaDownload 把 URL 下载到 scratch 目录，返回沙箱内路径与文件大小。
-// 文件只在本次插件调用内有效，调用结束时由 releaseDownloads 删除。
+// 文件只在本次插件调用内有效，调用结束时由 endCall 删除。
 func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadRequest) (*mediaDownloadResponse, error) {
 	if !s.mediaCapable {
 		return nil, fmt.Errorf("plugin %s lacks media capability", s.plugin)
@@ -111,14 +111,6 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 		Path: ScratchMount + "/" + fileName,
 		Size: info.Size(),
 	}, nil
-}
-
-// releaseDownloads 删除本次调用中 media.download 落盘的文件。
-func (s *instanceState) releaseDownloads() {
-	for _, path := range s.downloads {
-		_ = os.Remove(path)
-	}
-	s.downloads = s.downloads[:0]
 }
 
 type mediaDownloadRequest struct {
