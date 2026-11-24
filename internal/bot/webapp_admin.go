@@ -470,7 +470,9 @@ func (a *App) apiPluginSetEnabled(r *http.Request, user webapp.User) (any, error
 		} else if err := a.plugins.CheckDisable(name); err != nil {
 			return err
 		}
-		if err := config.SetPluginEnabled(a.cfgPath, name, req.Enabled); err != nil {
+		// CheckEnable 与 CheckDisable 已确认插件存在
+		section, _ := a.plugins.ConfigSection(name)
+		if err := config.SetPluginEnabled(a.cfgPath, section, req.Enabled); err != nil {
 			return err
 		}
 		a.log.Printf("管理员 %d 从面板设置插件 %s enabled = %t", user.ID, name, req.Enabled)

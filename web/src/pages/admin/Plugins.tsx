@@ -83,7 +83,7 @@ export function Plugins() {
         ))}
         <div className="card">
           {data.plugins.map((p) => (
-            <button className="cell" key={p.name} onClick={() => push(`/admin/plugins/${p.name}`)}>
+            <button className="cell" key={p.name} onClick={() => push(`/admin/plugins/${encodeURIComponent(p.name)}`)}>
               <span className="cell-main">
                 <span className="cell-title truncate" style={{ display: 'block' }}>
                   {p.display_name}
@@ -195,19 +195,20 @@ export function Plugins() {
 export function PluginDetail({ name }: { name: string }) {
   const plugins = usePlugins()
   const p = plugins.data?.plugins.find((x) => x.name === name)
+  const path = `/admin/plugins/${encodeURIComponent(name)}`
   const manifest = useQuery({
     queryKey: ['admin', 'plugins', name, 'manifest'],
-    queryFn: () => get<{ manifest: unknown }>(`/admin/plugins/${name}/manifest`),
+    queryFn: () => get<{ manifest: unknown }>(`${path}/manifest`),
     enabled: p?.enabled === true,
   })
   const awaitReload = useAwaitReload()
   const setEnabled = useMutation({
-    mutationFn: (enabled: boolean) => post(`/admin/plugins/${name}/enabled`, { enabled }),
+    mutationFn: (enabled: boolean) => post(`${path}/enabled`, { enabled }),
     onSuccess: () => awaitReload(),
     onError: (error) => toast.error(error),
   })
   const uninstall = useMutation({
-    mutationFn: () => del(`/admin/plugins/${name}`),
+    mutationFn: () => del(path),
     onSuccess: () => {
       back()
       awaitReload()

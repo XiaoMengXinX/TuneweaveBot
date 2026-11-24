@@ -89,6 +89,16 @@ func (m *Manager) Uninstall(name string) error {
 	return nil
 }
 
+// ConfigSection 返回插件在配置中的段名，也就是它的文件名去掉后缀。
+func (m *Manager) ConfigSection(name string) (string, bool) {
+	path, ok := m.file(name)
+	if !ok {
+		return "", false
+	}
+	base, _ := pluginBaseName(filepath.Base(path))
+	return base, true
+}
+
 // file 返回已加载或已停用的插件文件路径。
 func (m *Manager) file(name string) (string, bool) {
 	if p, ok := m.plugins[name]; ok {
