@@ -223,3 +223,45 @@ func TestWatchUploadShowsFirstFrameImmediately(t *testing.T) {
 		t.Fatal("开始上传后未立即显示进度")
 	}
 }
+
+// 被限流的状态编辑不算失败，retry_after 结束前不再请求；音频发送等待后重试一次。
+func TestFloodWait(t *testing.T) {
+	var edits, sends int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limited := `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			edits++
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, limited)
+		case strings.HasSuffix(r.URL.Path, "/sendAudio"):
+			if sends++; sends == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, limited)
+				return
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}}`)
+		}
+	}))
+	defer srv.Close()
+	tg, err := tgb.New("123:SECRET", tgb.WithServerURL(srv.URL), tgb.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(tg)
+
+	status := a.statusEditor(context.Background(), 42, 1)
+	for range 2 {
+		if err := status("text"); err != nil {
+			t.Fatalf("status = %v", err)
+		}
+	}
+	if edits != 1 {
+		t.Errorf("edits = %d，限流期间不应再请求", edits)
+	}
+
+	msg, err := a.sendMusic(context.Background(), store.SongInfo{FileID: "file"}, nil, "", "", 42, nil, nil)
+	if err != nil || msg.ID != 7 || sends != 2 {
+		t.Errorf("sendMusic = %+v, %v，发送 %d 次", msg, err, sends)
+	}
+}

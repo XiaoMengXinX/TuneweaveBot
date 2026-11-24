@@ -272,7 +272,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		if err != nil {
 			return err
 		}
-		status := func(text string) error { return a.editMessage(ctx, chatID, msgResult.ID, text, nil) }
+		status := a.statusEditor(ctx, chatID, msgResult.ID)
 		return sendHit(songInfo, msgResult.ID, status)
 	}
 
@@ -288,7 +288,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 	if err != nil {
 		return err
 	}
-	status := func(text string) error { return a.editMessage(ctx, chatID, msgResult.ID, text, nil) }
+	status := a.statusEditor(ctx, chatID, msgResult.ID)
 
 	task, release, err := a.acquireDownload(ctx, target.origin, canonical)
 	if err != nil {
@@ -707,7 +707,42 @@ func (a *App) watchUpload(status func(string) error, songInfo store.SongInfo, in
 	}
 }
 
+// statusEditor 返回编辑状态消息的函数。被 Telegram 限流（429）时放弃这次编辑，
+// 并在 retry_after 结束前跳过后续编辑：状态刷新不应中止点歌，限流期间继续请求只会延长限流。
+func (a *App) statusEditor(ctx context.Context, chatID int64, messageID int) func(string) error {
+	var mu sync.Mutex
+	var mutedUntil time.Time
+	return func(text string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Now().Before(mutedUntil) {
+			return nil
+		}
+		err := a.editMessage(ctx, chatID, messageID, text, nil)
+		if tooMany, ok := errors.AsType[*tgb.TooManyRequestsError](err); ok {
+			mutedUntil = time.Now().Add(time.Duration(tooMany.RetryAfter) * time.Second)
+			return nil
+		}
+		return err
+	}
+}
+
+// sendMusic 发送歌曲；被 Telegram 限流时等待 retry_after 后重试一次。
 func (a *App) sendMusic(ctx context.Context, songInfo store.SongInfo, track *provider.Track, musicPath, picPath string, chatID int64, reply *models.ReplyParameters, progress uploadProgress) (*models.Message, error) {
+	msg, err := a.sendMusicOnce(ctx, songInfo, track, musicPath, picPath, chatID, reply, progress)
+	tooMany, ok := errors.AsType[*tgb.TooManyRequestsError](err)
+	if !ok {
+		return msg, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Duration(tooMany.RetryAfter) * time.Second):
+	}
+	return a.sendMusicOnce(ctx, songInfo, track, musicPath, picPath, chatID, reply, progress)
+}
+
+func (a *App) sendMusicOnce(ctx context.Context, songInfo store.SongInfo, track *provider.Track, musicPath, picPath string, chatID int64, reply *models.ReplyParameters, progress uploadProgress) (*models.Message, error) {
 	params := &tgb.SendAudioParams{
 		ChatID:          chatID,
 		Caption:         a.musicCaption(songInfo),
