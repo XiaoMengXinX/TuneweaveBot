@@ -60,9 +60,7 @@ func main() {
 	switch cmd := flag.Arg(0); cmd {
 	case "gen-config", "import-db", "plugin-call":
 		// flag 遇到子命令即停止解析，子命令后的参数需再解析一次
-		if err := flag.CommandLine.Parse(flag.Args()[1:]); err != nil {
-			os.Exit(2)
-		}
+		_ = flag.CommandLine.Parse(flag.Args()[1:]) // ExitOnError：解析失败时已退出
 		run := func() error { return genConfig(ctx, *pluginDir) }
 		switch cmd {
 		case "import-db":

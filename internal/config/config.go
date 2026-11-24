@@ -463,16 +463,6 @@ func setFromString(v reflect.Value, s, name string) error {
 		}
 		v.SetInt(n)
 	case reflect.Slice:
-		if v.Type().Elem().Kind() == reflect.String {
-			var values []string
-			for _, part := range strings.Split(s, ",") {
-				if part = strings.TrimSpace(part); part != "" {
-					values = append(values, part)
-				}
-			}
-			v.Set(reflect.ValueOf(values))
-			return nil
-		}
 		if v.Type().Elem().Kind() != reflect.Int64 {
 			return fmt.Errorf("环境变量 %s 不支持的类型 %s", name, v.Type())
 		}

@@ -366,10 +366,7 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 // 会被标记不可用并触发对管理员的重复告警。网络错误不视为失效。
 func (a *App) checkCredentials(ctx context.Context) {
 	for _, name := range a.auth.Names() {
-		authenticator, ok := a.auth.Get(name)
-		if !ok {
-			continue
-		}
+		authenticator, _ := a.auth.Get(name)
 		status, err := authenticator.Status(ctx)
 		if err != nil {
 			a.log.Warnf("无法验证 %s 登录状态: %v", name, err)

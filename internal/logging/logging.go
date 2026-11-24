@@ -58,14 +58,10 @@ func Setup(level, dir string) *logrus.Logger {
 	l.SetReportCaller(true)
 	lvl, err := logrus.ParseLevel(level)
 	if err != nil {
-		lvl = logrus.InfoLevel
+		panic(err)
 	}
 	l.SetLevel(lvl)
-	if dir != "" {
-		l.SetOutput(io.MultiWriter(os.Stdout, &dailyFileWriter{dir: dir}))
-	} else {
-		l.SetOutput(os.Stdout)
-	}
+	l.SetOutput(io.MultiWriter(os.Stdout, &dailyFileWriter{dir: dir}))
 	return l
 }
 
@@ -122,7 +118,7 @@ func (g *gormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	case err != nil && g.level >= logger.Error && !errors.Is(err, logger.ErrRecordNotFound):
 		sql, rows := fc()
 		g.log.Errorf("SQL 错误: %v [%.3fms] [rows:%v] %s", err, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
-	case elapsed > g.slowThreshold && g.slowThreshold != 0 && g.level >= logger.Warn:
+	case elapsed > g.slowThreshold && g.level >= logger.Warn:
 		sql, rows := fc()
 		g.log.Warnf("慢 SQL >= %v [%.3fms] [rows:%v] %s", g.slowThreshold, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
 	case g.level >= logger.Info:

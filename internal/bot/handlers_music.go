@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -433,14 +432,11 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 	}
 
 	if mediaPath != "" {
-		// 插件已在 resolve 内落盘，优先 rename 避免复制大文件
+		// 插件已在 resolve 内落盘到缓存目录下，rename 即可
 		if err := os.Rename(mediaPath, musicPath); err != nil {
-			err := copyFile(mediaPath, musicPath)
 			_ = os.Remove(mediaPath)
-			if err != nil {
-				a.showDownloadFailed(status, songInfo, render.DownloadFailed)
-				return songInfo, err
-			}
+			a.showDownloadFailed(status, songInfo, render.DownloadFailed)
+			return songInfo, err
 		}
 		// media 路径下插件不提供 Size，以落盘文件为准
 		if info, err := os.Stat(musicPath); err == nil {
@@ -610,25 +606,6 @@ func (a *App) fillSongInfo(songInfo *store.SongInfo, track *provider.Track, ref 
 // songFileName 歌曲与歌词文件共用命名
 func songFileName(artists, name, ext string) string {
 	return textx.SanitizeFilename(fmt.Sprintf("%s - %s.%s", strings.ReplaceAll(artists, "/", ","), name, ext))
-}
-
-// copyFile 跨文件系统落盘用：os.Rename 失败（源与目标不在同一卷）时退回复制。
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	return out.Close()
 }
 
 func (a *App) showStatus(status func(string) error, text string) {

@@ -26,10 +26,7 @@ func (a *App) watchCookie(ctx context.Context) {
 			return
 		case <-ticker.C:
 			for _, name := range a.auth.Names() {
-				auth, ok := a.auth.Get(name)
-				if !ok {
-					continue
-				}
+				auth, _ := a.auth.Get(name)
 				status, err := auth.Status(ctx)
 				if err != nil {
 					// 网络错误不视为凭据失效

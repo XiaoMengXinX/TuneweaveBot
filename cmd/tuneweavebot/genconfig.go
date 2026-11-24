@@ -16,10 +16,6 @@ import (
 
 // genConfig 加载插件、收集各自的配置 schema，把带注释的配置模板打印到 stdout。
 func genConfig(ctx context.Context, pluginDir string) error {
-	if pluginDir == "" {
-		pluginDir = "./plugins"
-	}
-
 	st, err := store.Open(":memory:", gormlogger.Default.LogMode(gormlogger.Silent))
 	if err != nil {
 		return fmt.Errorf("打开内存数据库失败: %w", err)
