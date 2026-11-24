@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -206,6 +207,14 @@ func Load(path string) (*Config, error) {
 	dec := toml.NewDecoder(bytes.NewReader(stripped))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(cfg); err != nil {
+		// 严格模式的错误文本不带键名，这里补上
+		if strict, ok := errors.AsType[*toml.StrictMissingError](err); ok {
+			keys := make([]string, len(strict.Errors))
+			for i, e := range strict.Errors {
+				keys[i] = strings.Join(e.Key(), ".")
+			}
+			return nil, fmt.Errorf("解析 %s 失败: 未知的配置项 %s", path, strings.Join(keys, "、"))
+		}
 		return nil, fmt.Errorf("解析 %s 失败: %w", path, err)
 	}
 	cfg.Plugins.Config = sections

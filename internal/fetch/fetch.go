@@ -49,7 +49,11 @@ func (dl *Downloader) DownloadFile(url, fileName string) error {
 	if err != nil {
 		return err
 	}
-	return task.SetFileName(fileName).Download()
+	if err := task.SetFileName(fileName).Download(); err != nil {
+		task.CleanTempFiles()
+		return err
+	}
+	return nil
 }
 
 // DownloadMusic 下载歌曲，失败时按 retries 重试并复用任务续传

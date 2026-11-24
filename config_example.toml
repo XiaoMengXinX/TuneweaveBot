@@ -1,5 +1,5 @@
 # TuneweaveBot 配置示例
-# 所有配置项都可用环境变量覆盖，如 TUNEWEAVE_BOT_TOKEN、TUNEWEAVE_DOWNLOAD_TIMEOUT
+# 宿主配置项（不含 [plugins.<名称>] 插件段）可用环境变量覆盖，如 TUNEWEAVE_BOT_TOKEN、TUNEWEAVE_DOWNLOAD_TIMEOUT
 # 也可用 ./TuneweaveBot gen-config 按已装插件生成带注释的配置模板
 
 [bot]

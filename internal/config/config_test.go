@@ -167,7 +167,7 @@ func TestLoadValues(t *testing.T) {
 
 func TestLoadUnknownFieldRejected(t *testing.T) {
 	_, err := Load(writeTemp(t, validTOML+"\nbadkey = 1\n"))
-	if err == nil || !strings.Contains(err.Error(), "strict mode") {
+	if err == nil || !strings.Contains(err.Error(), "download.badkey") {
 		t.Fatalf("拼错的配置项应被严格模式拒绝: %v", err)
 	}
 	// 即使存在被剥离的插件段，其它段的拼写错误仍应被拒绝
@@ -178,7 +178,7 @@ badkey = 1
 [plugins.netease]
 level = "hires"
 `))
-	if err == nil || !strings.Contains(err.Error(), "strict mode") {
+	if err == nil || !strings.Contains(err.Error(), "bot.badkey") {
 		t.Fatalf("剥离插件段后拼错项仍应被严格模式拒绝: %v", err)
 	}
 }
