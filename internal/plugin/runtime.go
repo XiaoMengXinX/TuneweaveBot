@@ -287,7 +287,8 @@ type Plugin struct {
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
 	engine       wazero.Runtime
 	compiled     wazero.CompiledModule
-	memoryMB     int // 单个实例的内存上限
+	memoryMB     int    // 单个实例的内存上限
+	recycleAt    uint32 // 常驻实例的内存超过这个字节数时换成新实例
 	config       json.RawMessage
 	httpClient   *http.Client // http.request 用，设置了插件代理时与 Runtime 的不同
 	allowedHosts []string
@@ -349,6 +350,9 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 		_ = p.engine.Close(ctx)
 		return nil, err
 	}
+
+	// 阈值取初始化后的内存与上限的中点：实例刚建好时必然低于它，涨过一半余量才回收
+	p.recycleAt = uint32((uint64(probe.module.Memory().Size()) + uint64(p.memoryMB)<<20) / 2)
 
 	instances := settings.Instances
 	if instances == 0 {
@@ -540,9 +544,9 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 }
 
 // recycle 把用完的常驻实例放回池中。wasm 线性内存只增不减，处理过大响应的实例会一直
-// 占着峰值内存，所以超过上限一半时换成新实例。
+// 占着峰值内存，所以超过 recycleAt 时换成新实例。
 func (p *Plugin) recycle(ctx context.Context, inst *instance) {
-	if uint64(inst.module.Memory().Size()) <= uint64(p.memoryMB)<<20/2 {
+	if inst.module.Memory().Size() <= p.recycleAt {
 		p.release(inst)
 		return
 	}

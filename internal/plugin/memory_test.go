@@ -11,7 +11,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
-// 内存上限按插件生效：放不下初始内存的上限使加载失败；常驻实例的内存超过上限一半时换成新实例。
+// 内存上限按插件生效：放不下初始内存的上限使加载失败；常驻实例的内存超过回收阈值时换成新实例。
 func TestPluginMemoryLimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
@@ -54,11 +54,8 @@ func TestPluginMemoryLimit(t *testing.T) {
 	if second := match(); second != first {
 		t.Fatalf("内存未超过阈值时应复用实例: %s -> %s", first, second)
 	}
-	// 把上限调到当前内存的不到两倍，使实例超过阈值
-	inst := <-p.pool
-	p.memoryMB = int(inst.module.Memory().Size()>>20) + 1
-	p.pool <- inst
+	p.recycleAt = 0
 	if recycled := match(); recycled == first {
-		t.Fatal("内存超过上限一半的实例应被替换")
+		t.Fatal("内存超过阈值的实例应被替换")
 	}
 }
