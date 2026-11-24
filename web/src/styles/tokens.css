@@ -47,7 +47,6 @@
   --danger-text: var(--tomato-11);
   --danger-soft: var(--tomato-a3);
   --danger-soft-pressed: var(--tomato-a4);
-  --danger-solid: var(--tomato-9);
 
   /* 字号只有四级 */
   --fs-caption: 12px;
@@ -70,5 +69,4 @@
   color-scheme: dark;
   --bg: var(--slate-1);
   --surface: var(--slate-2);
-  --on-accent: #fff;
 }

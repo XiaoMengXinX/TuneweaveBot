@@ -345,7 +345,7 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			Version: render.PluginVersion(rb.Version, rb.BuildTime), Error: rb.Err.Error(),
 		})
 	}
-	return map[string]any{"plugins": plugins, "rollbacks": rollbacks, "updating": a.updating.Load()}, nil
+	return map[string]any{"plugins": plugins, "rollbacks": rollbacks}, nil
 }
 
 func (a *App) apiPluginManifest(r *http.Request, user webapp.User) (any, error) {

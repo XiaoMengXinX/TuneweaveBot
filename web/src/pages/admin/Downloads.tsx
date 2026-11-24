@@ -26,8 +26,7 @@ function TaskRow({ task, now, position }: { task: DownloadTask; now: number; pos
       {subtitle && <div className="cell-sub truncate">{subtitle}</div>}
       <div className="task-meta">
         <span className="truncate">
-          {/* 发起方与点歌方式之间用中点分隔 */}
-          {[chatLabel(task), t.sources[task.source]].filter(Boolean).join(' · ')}
+          {[chatLabel(task), t.sources[task.source]].filter(Boolean).join(t.common.comma)}
         </span>
         <span className="num">{formatElapsed(now / 1000 - since)}</span>
       </div>

@@ -215,8 +215,7 @@ textarea {
   border-top: var(--hairline) solid var(--border);
 }
 
-button.cell:active,
-.cell.pressable:active {
+button.cell:active {
   background: var(--fill);
 }
 
@@ -528,9 +527,7 @@ dl {
   place-items: center;
   background: var(--fill);
   color: var(--text-2);
-  transition:
-    background-color var(--t-fast) ease-out,
-    transform var(--t-fast) ease-out;
+  transition: background-color var(--t-fast) ease-out;
 }
 
 .icon-btn:active {
@@ -545,10 +542,6 @@ dl {
 .icon-btn:disabled {
   opacity: 0.4;
   pointer-events: none;
-}
-
-.icon-btn svg {
-  transition: transform var(--t-base) var(--ease);
 }
 
 .textarea {
@@ -618,10 +611,6 @@ dl {
 .switch:disabled {
   opacity: 0.5;
   pointer-events: none;
-}
-
-.switch:focus-visible {
-  box-shadow: 0 0 0 2px var(--indigo-8);
 }
 
 /* 分段控件：滑块用 transform 移动 */

@@ -72,8 +72,9 @@ export function Songs({ hidden }: { hidden: boolean }) {
       ) : (
         <>
           <p className="list-count">
-            {/* 数量与排序说明之间用中点分隔 */}
-            {t.songs.count(formatNumber(total))} · {t.songs.orderNotes[order]}
+            {t.songs.count(formatNumber(total))}
+            {t.common.comma}
+            {t.songs.orderNotes[order]}
           </p>
           <VirtualSongList
             query={songs}

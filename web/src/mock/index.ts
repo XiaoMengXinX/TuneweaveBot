@@ -283,7 +283,6 @@ export async function handle(method: string, url: string, body: unknown): Promis
           { name: 'spotify', display_name: 'spotify', version: '', build: '', capabilities: [], instances: 0, default: false, enabled: false, updatable: false, path: 'plugins/spotify.wasm.gz', auth: 'none' },
         ],
         rollbacks: params.get('rollback') === '1' ? [{ name: 'netease', display_name: '网易云音乐', version: 'v1.4.1（2026-10-28 09:12:44）', error: 'manifest: abi version 3 not supported' }] : [],
-        updating: false,
       } satisfies T.Plugins
     case 'POST /admin/plugins/check':
       await wait(700)

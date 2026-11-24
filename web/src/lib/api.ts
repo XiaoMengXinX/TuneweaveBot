@@ -237,7 +237,6 @@ export interface PluginInfo {
 export interface Plugins {
   plugins: PluginInfo[]
   rollbacks: { name: string; display_name: string; version: string; error: string }[]
-  updating: boolean
 }
 
 export interface PluginUpdate {
