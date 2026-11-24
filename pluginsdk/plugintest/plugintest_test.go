@@ -1,0 +1,167 @@
+package plugintest_test
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// demo 实现 Provider 与 Searcher，用到 HTTP、KV、配置和媒体写入。
+type demo struct{}
+
+func (demo) Match(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	if id, ok := strings.CutPrefix(text, "demo:"); ok {
+		return &pluginsdk.Ref{ID: id}, nil
+	}
+	return nil, nil
+}
+
+func (demo) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
+	track := &pluginsdk.Track{Ref: ref, Title: "song " + ref.ID}
+	if ref.ID == "vip" {
+		return track, &pluginsdk.NoAudio{Fee: 1, Reason: "需要会员"}
+	}
+	resp, err := pluginsdk.NewHTTPClient().Post("https://api.example.com/audio", "text/plain", strings.NewReader(ref.ID))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	sink, err := c.OpenMedia("mp3")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(sink, resp.Body); err != nil {
+		return nil, err
+	}
+	if err := sink.Close(); err != nil {
+		return nil, err
+	}
+	track.AudioURL = sink.Ref()
+	return track, nil
+}
+
+func (demo) Search(c *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+	if keyword == "" {
+		return nil, 0, pluginsdk.Fail(pluginsdk.CodeNoResult, "empty keyword")
+	}
+	return []pluginsdk.TrackSummary{{Title: keyword}}, limit + offset, nil
+}
+
+func register() {
+	pluginsdk.Register(pluginsdk.Plugin{
+		Manifest: pluginsdk.Manifest{Name: "demo", Media: true},
+		Init: func(c *pluginsdk.Context, credential string) error {
+			var config struct {
+				Level string `json:"level"`
+			}
+			if err := c.Config(&config); err != nil {
+				return err
+			}
+			return c.KVSet("init", []byte(config.Level+"/"+credential))
+		},
+		Provider: demo{},
+	})
+}
+
+func TestManifestDerivesCapabilities(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	var manifest struct {
+		Name         string   `json:"name"`
+		ABI          int      `json:"abi"`
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := host.Call("manifest", struct{}{}, nil, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Name != "demo" || manifest.ABI != pluginsdk.ABI || strings.Join(manifest.Capabilities, ",") != "provider,media" {
+		t.Errorf("manifest = %+v", manifest)
+	}
+}
+
+func TestInitReadsConfigAndWritesKV(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	host.Config = map[string]string{"level": "hires"}
+	if err := host.Call("init", map[string]string{"credential": "cookie"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(host.KV["init"]); got != "hires/cookie" {
+		t.Errorf("KV init = %q", got)
+	}
+}
+
+func TestResolveStreamsHTTPBodyIntoMedia(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	audio := strings.Repeat("audio", 20000)
+	host.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || string(body) != "42" || r.Header.Get("Content-Type") != "text/plain" {
+			t.Errorf("request = %s %q %v", r.Method, body, r.Header)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(audio))}, nil
+	})
+	var out struct {
+		Track pluginsdk.Track `json:"track"`
+	}
+	if err := host.Call("provider.resolve", map[string]any{"ref": pluginsdk.Ref{ID: "42"}}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(host.Media[out.Track.AudioURL]); got != audio {
+		t.Errorf("media = %d bytes, want %d", len(got), len(audio))
+	}
+}
+
+func TestResolveNoAudioKeepsTrack(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	var out struct {
+		Track   pluginsdk.Track    `json:"track"`
+		NoAudio *pluginsdk.NoAudio `json:"no_audio"`
+	}
+	if err := host.Call("provider.resolve", map[string]any{"ref": pluginsdk.Ref{ID: "vip"}}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Track.Title != "song vip" || out.NoAudio == nil || out.NoAudio.Fee != 1 {
+		t.Errorf("out = %+v", out)
+	}
+}
+
+func TestErrorCodes(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	for action, want := range map[string]string{
+		"provider.search": pluginsdk.CodeNoResult,    // 插件用 Fail 指定
+		"provider.lyrics": pluginsdk.CodeUnsupported, // 未实现的可选能力
+		"auth.status":     pluginsdk.CodeUnsupported, // 未提供的能力
+	} {
+		err := host.Call(action, struct{}{}, nil, nil)
+		if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); !ok || pluginErr.Code != want {
+			t.Errorf("%s: err = %v, want code %s", action, err, want)
+		}
+	}
+}
+
+func TestCanonicalizeDefaultsToIdentity(t *testing.T) {
+	register()
+	host := plugintest.New(t)
+	var out struct {
+		Ref pluginsdk.Ref `json:"ref"`
+	}
+	if err := host.Call("provider.canonicalize", map[string]any{"ref": pluginsdk.Ref{ID: "7", Sub: "x"}}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Ref.ID != "7" || out.Ref.Sub != "x" {
+		t.Errorf("ref = %+v", out.Ref)
+	}
+}
