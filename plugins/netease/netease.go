@@ -40,6 +40,15 @@ func (c *apiClient) SetMUSICU(musicU string) {
 	c.musicU = musicU
 }
 
+// swapMUSICU 换上新凭据并返回原来的。
+func (c *apiClient) swapMUSICU(musicU string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.musicU
+	c.musicU = musicU
+	return prev
+}
+
 func (c *apiClient) hasMUSICU() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
