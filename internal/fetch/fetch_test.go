@@ -3,9 +3,11 @@ package fetch
 import (
 	"context"
 	"crypto/md5"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,19 +40,33 @@ func TestVerifyMD5(t *testing.T) {
 }
 
 func TestDownloadFile(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var connections atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("file-content"))
 	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
 	defer srv.Close()
 
 	dir := t.TempDir()
-	dl := New(dir, 10*time.Second, 0)
-	if err := dl.DownloadFile(srv.URL+"/cover.jpg", "cover.jpg"); err != nil {
+	dl := New(dir, 10*time.Second, 0, true)
+	name := filepath.Join("song-123", "cover.jpg")
+	if err := dl.DownloadFile(t.Context(), Request{URL: srv.URL + "/cover.jpg", FileName: name}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "cover.jpg"))
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil || string(data) != "file-content" {
 		t.Errorf("下载内容错误: %q %v", data, err)
+	}
+	if err := dl.DownloadFile(t.Context(), Request{URL: srv.URL + "/second", FileName: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if connections.Load() != 1 {
+		t.Errorf("two downloads opened %d connections", connections.Load())
 	}
 }
 
@@ -58,44 +74,31 @@ func TestDownloadMusicRetrySucceeds(t *testing.T) {
 	for _, retries := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("retries=%d", retries), func(t *testing.T) {
 			var attempts atomic.Int32
-			data := []byte("music-data-0123456789")
+			const data = "music-data-0123456789"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Accept-Ranges", "bytes")
 				if r.Method == http.MethodHead {
 					attempts.Add(1)
-					w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-					return
-				}
-				// 前几次尝试返回 500，最后一次成功，验证重试逻辑
-				if attempts.Load() < int32(retries) {
+				} else if r.Header.Get("Range") == "" {
+					t.Error("服务端支持 Range 时应自动分片")
+				} else if attempts.Load() <= int32(retries) {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
-				var start, end int
-				if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err == nil {
-					if end >= len(data) {
-						end = len(data) - 1
-					}
-					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
-					w.WriteHeader(http.StatusPartialContent)
-					_, _ = w.Write(data[start : end+1])
-					return
-				}
-				_, _ = w.Write(data)
+				http.ServeContent(w, r, "song.mp3", time.Time{}, strings.NewReader(data))
 			}))
 			defer srv.Close()
 
 			dir := t.TempDir()
-			dl := New(dir, 10*time.Second, retries)
-			err := dl.DownloadMusic(context.Background(), Request{URL: srv.URL + "/song.mp3?token=test", FileName: "song.mp3", Policy: Policy{ForceMultiThread: true}}, func(Progress) {})
+			dl := New(dir, 10*time.Second, retries, true)
+			err := dl.DownloadMusic(t.Context(), Request{URL: srv.URL + "/song.mp3", FileName: "song.mp3"}, nil)
 			if err != nil {
 				t.Fatalf("重试后应成功: %v", err)
 			}
-			if got := attempts.Load(); got != int32(retries) {
-				t.Errorf("尝试次数错误: got %d, want %d", got, retries)
+			if got := attempts.Load(); got != int32(retries+1) {
+				t.Errorf("尝试次数错误: got %d, want %d", got, retries+1)
 			}
 			got, err := os.ReadFile(filepath.Join(dir, "song.mp3"))
-			if err != nil || string(got) != string(data) {
+			if err != nil || string(got) != data {
 				t.Errorf("下载内容错误: %q %v", got, err)
 			}
 		})
@@ -119,7 +122,7 @@ func TestDownloadMusicAllFail(t *testing.T) {
 
 	dir := t.TempDir()
 	const retries = 2
-	dl := New(dir, 10*time.Second, retries)
+	dl := New(dir, 10*time.Second, retries, true)
 	err := dl.DownloadMusic(context.Background(), Request{URL: srv.URL + "/song.mp3", FileName: "song.mp3", Policy: Policy{ForceMultiThread: true}}, func(Progress) {})
 	if err == nil || !strings.Contains(err.Error(), "unexpected HTTP status: 500") {
 		t.Fatalf("全部失败应返回 HTTP 500 错误, got %v", err)
@@ -164,7 +167,7 @@ func TestDownloadMusicContextCancel(t *testing.T) {
 	defer close(release)
 
 	dir := t.TempDir()
-	dl := New(dir, 10*time.Second, 3)
+	dl := New(dir, 10*time.Second, 3, true)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go func() {
@@ -205,7 +208,7 @@ func TestDownloadMusicUnknownSize(t *testing.T) {
 	defer srv.Close()
 
 	var reports []Progress
-	dl := New(t.TempDir(), 10*time.Second, 0)
+	dl := New(t.TempDir(), 10*time.Second, 0, true)
 	if err := dl.DownloadMusic(context.Background(), Request{URL: srv.URL + "/song.mp3", FileName: "song.mp3"}, func(p Progress) {
 		reports = append(reports, p)
 	}); err != nil {
@@ -218,5 +221,245 @@ func TestDownloadMusicUnknownSize(t *testing.T) {
 		if p.Total != 0 || p.Written <= 0 {
 			t.Errorf("大小未知时的进度 = %+v, want Total 0", p)
 		}
+	}
+}
+
+func TestDownloadLocalPath(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("路径非法时收到 %s 请求", r.Method)
+	}))
+	defer srv.Close()
+	dl := New(dir, time.Second, 0, true)
+	for _, path := range []string{"", ".", "../outside", filepath.Join(outside, "file"), "link/file"} {
+		if err := dl.DownloadFile(t.Context(), Request{URL: srv.URL, FileName: path}); err == nil {
+			t.Errorf("DownloadFile 接受了路径 %q", path)
+		}
+		if err := dl.DownloadMusic(t.Context(), Request{URL: srv.URL, FileName: path}, nil); err == nil {
+			t.Errorf("DownloadMusic 接受了路径 %q", path)
+		}
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("savePath 外的文件 = %v, err = %v", entries, err)
+	}
+}
+
+func TestDownloadFileCancelDuringHead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var heads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Errorf("取消后收到 %s 请求", r.Method)
+			return
+		}
+		heads.Add(1)
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			t.Error("取消未传递给 HEAD")
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	dl := New(dir, 0, 3, true)
+	if err := dl.DownloadFile(ctx, Request{URL: srv.URL, FileName: "cover"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("下载取消返回 %v", err)
+	}
+	if err := dl.DownloadFile(ctx, Request{URL: srv.URL, FileName: "cover"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消的 context 返回 %v", err)
+	}
+	if heads.Load() != 1 {
+		t.Fatalf("HEAD 次数 = %d", heads.Load())
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("取消后目录 = %v, err = %v", entries, err)
+	}
+}
+
+func TestDownloadMusicRetryVerifiesTLS(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("未受信的 TLS 服务收到 %s 请求", r.Method)
+	}))
+	defer srv.Close()
+	dl := New(t.TempDir(), 5*time.Second, 1, true)
+	err := dl.DownloadMusic(t.Context(), Request{
+		URL:      strings.Replace(srv.URL, "https:", "http:", 1),
+		FileName: "song",
+		Policy:   Policy{ForceHTTPS: true},
+	}, nil)
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("重试应返回证书验证错误，得到 %v", err)
+	}
+}
+
+func TestDownloadMusicResume(t *testing.T) {
+	const data = "0123456789abcdefghijklmnopqrstuvwxyzABCDE"
+	var heads, started atomic.Int32
+	ready := make(chan struct{})
+	var resumed atomic.Bool
+	reported := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/song%2Fid?key=a%2Bb" || r.Header.Get("X-Test") != "test" || r.Host == "ignored" || r.UserAgent() == "ignored" {
+			t.Errorf("请求信息错误: %s %s %v", r.Host, r.URL, r.Header)
+		}
+		if r.Method == http.MethodHead {
+			w.Header().Set("ETag", `"version1"`)
+			heads.Add(1)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			return
+		}
+		if r.Header.Get("If-Range") != `"version1"` {
+			t.Error("missing If-Range")
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			t.Errorf("Range = %q", r.Header.Get("Range"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		if heads.Load() == 1 {
+			if started.Add(1) == 4 {
+				close(ready)
+			}
+			if start == 0 {
+				select {
+				case <-ready:
+					_, _ = w.Write([]byte(data[:8]))
+				case <-r.Context().Done():
+				}
+				return
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		if end == 9 {
+			if start != 6 {
+				t.Errorf("续传 Range = %s", r.Header.Get("Range"))
+			}
+			resumed.Store(true)
+			select {
+			case <-reported:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write([]byte(data[start : end+1]))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	name := filepath.Join("song-123", "audio")
+	req := Request{
+		URL:      "http://source.invalid/song%2Fid?key=a%2Bb",
+		FileName: name,
+		Headers:  map[string]string{"X-Test": "test", "Host": "ignored", "User-Agent": "ignored"},
+		Policy: Policy{
+			HostReplace:      map[string]string{"source.invalid": srv.Listener.Addr().String()},
+			ForceMultiThread: true,
+		},
+	}
+	onProgress := func(p Progress) {
+		if p.Attempt == 2 {
+			if p.Written < 6 || p.Written > int64(len(data)) || p.Total != int64(len(data)) || p.Speed == "" {
+				t.Errorf("续传进度 = %+v", p)
+			}
+			select {
+			case <-reported:
+			default:
+				close(reported)
+			}
+		}
+	}
+	if err := New(dir, 5*time.Second, 1, true).DownloadMusic(t.Context(), req, onProgress); err != nil {
+		t.Fatal(err)
+	}
+	if !resumed.Load() {
+		t.Fatal("未续传首个分片")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != data {
+		t.Fatalf("下载内容 = %q, err = %v", got, err)
+	}
+}
+
+func TestDownloadSizeLimit(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		t.Run(fmt.Sprint(known), func(t *testing.T) {
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					if known {
+						w.Header().Set("Content-Length", "5")
+					}
+					return
+				}
+				gets.Add(1)
+				w.(http.Flusher).Flush()
+				_, _ = w.Write([]byte("12345"))
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			dl := New(dir, 0, 3, true)
+			req := Request{FileName: "song", URL: srv.URL, MaxBytes: 4}
+			if err := dl.DownloadMusic(t.Context(), req, nil); !errors.Is(err, ErrTooLarge) {
+				t.Fatal(err)
+			}
+			if known && gets.Load() != 0 || !known && gets.Load() != 1 {
+				t.Errorf("GET count = %d", gets.Load())
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("files: %v, %v", entries, err)
+			}
+			req.MaxBytes = 5
+			if err := dl.DownloadMusic(t.Context(), req, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDownloadRangeResponse(t *testing.T) {
+	for _, mode := range []string{"ignored", "missing Content-Range"} {
+		t.Run(mode, func(t *testing.T) {
+			const data = "0123456789abcdef"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") != "" && mode == "missing Content-Range" {
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write([]byte("xxxx"))
+					return
+				}
+				w.Header().Set("Content-Length", "16")
+				_, _ = w.Write([]byte(data))
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			req := Request{FileName: "song", URL: srv.URL, Policy: Policy{ForceMultiThread: true}}
+			err := New(dir, time.Second, 0, true).DownloadMusic(t.Context(), req, nil)
+			got, readErr := os.ReadFile(filepath.Join(dir, "song"))
+			if mode == "ignored" {
+				if err != nil || string(got) != data {
+					t.Fatalf("single stream fallback: %q, %v", got, err)
+				}
+			} else if err == nil || !os.IsNotExist(readErr) {
+				t.Fatalf("invalid range: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestDownloadValidatesReplacement(t *testing.T) {
+	req := Request{URL: "https://source.invalid/audio", FileName: "audio", Policy: Policy{HostReplace: map[string]string{"source.invalid": "127.0.0.1"}}}
+	err := New(t.TempDir(), time.Second, 0, false).DownloadMusic(t.Context(), req, nil)
+	if err == nil || !strings.Contains(err.Error(), "私网地址") {
+		t.Fatalf("host replacement: %v", err)
 	}
 }

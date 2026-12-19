@@ -99,7 +99,7 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 		store:      st,
 		log:        log,
 		httpClient: pluginHTTPClient(httpClient, cfg.AllowPrivateNetworks),
-		downloader: fetch.New(cfg.ScratchDir, cfg.CallTimeout, 1),
+		downloader: fetch.New(cfg.ScratchDir, cfg.CallTimeout, 1, cfg.AllowPrivateNetworks),
 		tasks:      semaphore.NewWeighted(int64(cfg.MaxTasks)),
 	}, nil
 }
@@ -469,7 +469,6 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		mediaDir:     r.cfg.MediaDir,
 		scratchDir:   r.cfg.ScratchDir,
 		downloader:   r.downloader,
-		allowPrivate: r.cfg.AllowPrivateNetworks,
 	}
 	r.states.Store(name, state)
 	// wazero 默认的时钟与随机源都是固定的假值，插件要靠真实时间判断 token 是否过期。

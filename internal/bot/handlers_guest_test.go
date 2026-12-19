@@ -457,7 +457,7 @@ func TestGuestMusicCacheChat(t *testing.T) {
 			a.cfg.Plugins.AllowPrivateNetworks = true // 测试下载源在 127.0.0.1
 			a.cacheDir = t.TempDir()
 			a.http = &http.Client{}
-			a.dl = fetch.New(a.cacheDir, 10*time.Second, 1)
+			a.dl = fetch.New(a.cacheDir, 10*time.Second, 1, true)
 			a.musicSem = semaphore.NewWeighted(1)
 			a.cacheChat.Store(tt.cacheChat)
 			st, err := store.Open(filepath.Join(t.TempDir(), "cache.db"), logger.Discard)

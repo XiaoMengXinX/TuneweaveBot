@@ -124,7 +124,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		providers:    plugins.Providers(),
 		auth:         plugins.Auths(),
 		recognizers:  plugins.Recognizers(),
-		dl:           fetch.New(cacheDir, cfg.Download.Timeout.D(), cfg.Download.Retries),
+		dl:           fetch.New(cacheDir, cfg.Download.Timeout.D(), cfg.Download.Retries, cfg.Plugins.AllowPrivateNetworks),
 		log:          log,
 		build:        build,
 		cacheDir:     cacheDir,

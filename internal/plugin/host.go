@@ -39,7 +39,6 @@ type instanceState struct {
 	scratchDir   string                // media.download 落盘目录（宿主路径）
 	downloads    []string              // 本次调用中 media.download 落盘的文件
 	downloader   *fetch.Downloader
-	allowPrivate bool
 
 	// streams 是本次调用中尚未读完的 HTTP 响应体，插件经 host.read 按需读取。
 	streams    map[uint32]*httpStream

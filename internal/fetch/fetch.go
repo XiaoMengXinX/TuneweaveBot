@@ -3,11 +3,18 @@ package fetch
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
-
-	downloader "github.com/XiaoMengXinX/SimpleDownloader"
 )
+
+var ErrTooLarge = errors.New("下载文件过大")
 
 // Policy 是 provider 提供的下载策略，零值表示使用下载器默认行为。
 type Policy struct {
@@ -19,7 +26,8 @@ type Policy struct {
 // Request 是一次歌曲下载请求。
 type Request struct {
 	URL      string
-	FileName string
+	FileName string // 相对于 savePath 的本地路径
+	MaxBytes int64  // 0 表示不限制
 	Headers  map[string]string
 	Policy   Policy
 }
@@ -31,94 +39,122 @@ type Progress struct {
 	Speed   string // 最近 500ms 的速度
 }
 
+// 音频与封面使用相同的网络策略，跨任务复用空闲连接。
+var downloadTransport = &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ResponseHeaderTimeout: 30 * time.Second,
+	IdleConnTimeout:       90 * time.Second,
+	MaxIdleConns:          100,
+	MaxIdleConnsPerHost:   partCount,
+}
+
 type Downloader struct {
-	d       *downloader.Downloader
-	retries int
+	allowPrivate bool
+	savePath     string
+	timeout      time.Duration
+	retries      int
 }
 
-func New(savePath string, timeout time.Duration, retries int) *Downloader {
-	return &Downloader{
-		d:       downloader.NewDownloader().SetSavePath(savePath).SetBreakPoint(true).SetTimeOut(timeout),
-		retries: retries,
-	}
+func New(savePath string, timeout time.Duration, retries int, allowPrivate bool) *Downloader {
+	return &Downloader{allowPrivate: allowPrivate, savePath: savePath, timeout: timeout, retries: retries}
 }
 
-// DownloadFile 下载单个文件（如封面）到 savePath，不重试
-func (dl *Downloader) DownloadFile(url, fileName string) error {
-	task, err := dl.d.NewDownloadTask(url)
-	if err != nil {
-		return err
-	}
-	if err := task.SetFileName(fileName).Download(); err != nil {
-		task.CleanTempFiles()
-		return err
-	}
-	return nil
+// DownloadFile 下载单个文件（如封面）到 savePath，不重试。
+func (dl *Downloader) DownloadFile(ctx context.Context, req Request) error {
+	return dl.download(ctx, req, 0, nil)
 }
 
-// DownloadMusic 下载歌曲，失败时按 retries 重试并复用任务续传
+// DownloadMusic 下载歌曲，失败时按 retries 重试并复用已下载的分片。
 func (dl *Downloader) DownloadMusic(ctx context.Context, req Request, progress func(Progress)) error {
-	task, err := dl.d.NewDownloadTask(req.URL)
+	return dl.download(ctx, req, dl.retries, progress)
+}
+
+func (req Request) httpRequest(ctx context.Context) (*http.Request, error) {
+	get, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for old, replacement := range req.Policy.HostReplace {
+		get.URL.Host = strings.ReplaceAll(get.URL.Host, old, replacement)
+	}
+	get.Host = get.URL.Host
+	if req.Policy.ForceHTTPS {
+		get.URL.Scheme = "https"
+	}
+	get.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Safari/537.36")
+	for key, value := range req.Headers {
+		switch http.CanonicalHeaderKey(key) {
+		case "Host", "User-Agent":
+			continue
+		}
+		get.Header.Set(key, value)
+	}
+	return get, nil
+}
+
+func (dl *Downloader) download(ctx context.Context, req Request, retries int, progress func(Progress)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name := filepath.Clean(req.FileName)
+	if !filepath.IsLocal(req.FileName) || name == "." {
+		return fmt.Errorf("下载路径无效: %q", req.FileName)
+	}
+	get, err := req.httpRequest(ctx)
 	if err != nil {
 		return err
 	}
-	if len(req.Policy.HostReplace) != 0 {
-		host := task.GetHostName()
-		for old, replacement := range req.Policy.HostReplace {
-			host = strings.ReplaceAll(host, old, replacement)
-		}
-		task.ReplaceHostName(host)
+	if err := ValidateURL(ctx, get.URL.String(), dl.allowPrivate); err != nil {
+		return err
 	}
-	if req.Policy.ForceHTTPS {
-		task.ForceHttps()
+	root, err := os.OpenRoot(dl.savePath)
+	if err != nil {
+		return err
 	}
-	if req.Policy.ForceMultiThread {
-		task.ForceMultiThread()
+	defer root.Close()
+	dir := filepath.Dir(name)
+	if err := root.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	for key, value := range req.Headers {
-		task.AddHeader(key, value)
+	tmp := filepath.Join(dir, ".download-"+rand.Text())
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
 	}
-	task.SetFileName(req.FileName)
+	defer root.Remove(tmp)
 
-	attempts := dl.retries + 1
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		lastErr = dl.watch(ctx, task, attempt, progress)
-		if lastErr == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			task.CleanTempFiles()
-			return ctx.Err()
-		}
-	}
-	task.CleanTempFiles()
-	return lastErr
-}
-
-func (dl *Downloader) watch(ctx context.Context, task *downloader.DownloadTask, attempt int, progress func(Progress)) error {
-	errCh := task.DownloadWithChannel()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case err := <-errCh:
-			return err
-		case <-ctx.Done():
-			task.Cancel()
-			<-errCh
-			return ctx.Err()
-		case <-ticker.C:
-			// 服务器不返回 Content-Length 时下载器给出的大小为 -1
-			written, total := task.GetWrittenBytes(), max(task.GetFileSize(), 0)
-			if written > 0 {
-				progress(Progress{
-					Attempt: attempt,
-					Written: written,
-					Total:   total,
-					Speed:   task.CalculateSpeed(time.Millisecond * 500),
-				})
+	task := downloadTask{
+		client: http.Client{Transport: downloadTransport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
 			}
+			if req.Policy.ForceHTTPS && next.URL.Scheme != "https" {
+				return errors.New("下载地址已重定向到非 HTTPS 站点")
+			}
+			return ValidateURL(next.Context(), next.URL.String(), dl.allowPrivate)
+		}},
+		get:        get,
+		file:       file,
+		forceMulti: req.Policy.ForceMultiThread,
+		maxBytes:   req.MaxBytes,
+	}
+	for attempt := 1; ; attempt++ {
+		err = task.attempt(ctx, dl.timeout, attempt, progress)
+		if err == nil || err == ErrTooLarge || ctx.Err() != nil || attempt > retries {
+			break
 		}
 	}
+	closeErr := file.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return root.Rename(tmp, name)
 }

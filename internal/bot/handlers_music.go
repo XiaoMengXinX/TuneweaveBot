@@ -517,7 +517,7 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 	// 封面失败不阻断发歌
 	if coverURL != "" {
 		picName := fmt.Sprintf("%d-%s", timeStamp, textx.URLBase(coverURL))
-		if err := a.dl.DownloadFile(coverURL, picName); err != nil {
+		if err := a.dl.DownloadFile(ctx, fetch.Request{URL: coverURL, FileName: picName}); err != nil {
 			a.log.Errorln(err)
 		} else {
 			picPath = filepath.Join(a.cacheDir, picName)

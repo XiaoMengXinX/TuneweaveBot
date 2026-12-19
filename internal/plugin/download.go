@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -51,9 +52,6 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if !hostAllowed(u.Hostname(), s.allowedHosts) {
 		return nil, fmt.Errorf("host %q not allowed for plugin %s", u.Hostname(), s.plugin)
 	}
-	if err := fetch.ValidateURL(ctx, in.URL, s.allowPrivate); err != nil {
-		return nil, err
-	}
 	start := time.Now()
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -63,17 +61,8 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	hostPath := filepath.Join(s.scratchDir, fileName)
 	s.downloads = append(s.downloads, hostPath)
 
-	// 下载器不支持限长，进度里一旦看到超限的总大小就取消
-	dlCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var tooLarge bool
 	progress := downloadProgressFrom(ctx)
 	onProgress := func(p fetch.Progress) {
-		if p.Total > maxMediaBytes || p.Written > maxMediaBytes {
-			tooLarge = true
-			cancel()
-			return
-		}
 		if progress != nil {
 			progress(DownloadProgress{
 				Written: p.Written,
@@ -88,13 +77,13 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	req := fetch.Request{
 		URL:      in.URL,
 		FileName: fileName,
+		MaxBytes: maxMediaBytes,
 		Headers:  in.Headers,
 		Policy:   fetch.Policy{ForceMultiThread: true},
 	}
-	tooLargeErr := fmt.Errorf("media download exceeds %d bytes", maxMediaBytes)
-	if err := s.downloader.DownloadMusic(dlCtx, req, onProgress); err != nil {
-		if tooLarge {
-			return nil, tooLargeErr
+	if err := s.downloader.DownloadMusic(ctx, req, onProgress); err != nil {
+		if errors.Is(err, fetch.ErrTooLarge) {
+			return nil, fmt.Errorf("media download exceeds %d bytes", maxMediaBytes)
 		}
 		return nil, err
 	}
@@ -102,9 +91,6 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	info, err := os.Stat(hostPath)
 	if err != nil {
 		return nil, err
-	}
-	if info.Size() > maxMediaBytes {
-		return nil, tooLargeErr
 	}
 	s.logDebug("下载 %s 完成，%d 字节，耗时 %s", logURL(u), info.Size(), time.Since(start).Round(time.Millisecond))
 	return &mediaDownloadResponse{
