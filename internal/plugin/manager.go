@@ -380,6 +380,9 @@ func (m *Manager) loadWithRollback(ctx context.Context, name, path string, setti
 	if err == nil {
 		return p, nil
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if _, statErr := os.Stat(backup); statErr != nil {
 		return nil, err
 	}

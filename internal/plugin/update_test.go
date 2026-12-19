@@ -185,6 +185,22 @@ func TestApplyUpdate(t *testing.T) {
 	}
 }
 
+func TestCanceledLoadPreservesUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.wasm")
+	if err := os.WriteFile(backupPath(path), []byte("backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m := Manager{runtime: &Runtime{}}
+	if _, err := m.loadWithRollback(ctx, "test", path, Settings{}); err != context.Canceled {
+		t.Fatalf("canceled load: %v", err)
+	}
+	if _, err := os.Stat(backupPath(path)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRollbackOnLoadFailure 新版本无法加载时恢复备份并记录回滚。
 func TestRollbackOnLoadFailure(t *testing.T) {
 	if testing.Short() {
