@@ -2,7 +2,7 @@
 package tagging
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/semaphore"
 
 	marker "github.com/XiaoMengXinX/163KeyMarker"
 	"github.com/bogem/id3v2"
@@ -57,37 +58,43 @@ func position(n, total int) string {
 }
 
 const (
-	maxCoverBytes  = 32 << 20
+	MaxCoverBytes  = 32 << 20
 	maxCoverPixels = 4096 * 4096
 )
 
+// 并发解码共享一张最大封面的像素预算。
+var coverPixels = semaphore.NewWeighted(maxCoverPixels)
+
 // ResizeCover 缩放封面到 320x320（黑底填充），输出 *.resize.jpg
-func ResizeCover(filePath string) (string, error) {
+func ResizeCover(ctx context.Context, filePath string) (string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return "", err
 	}
-	// 封面来自插件，限制文件大小与像素数，防止解压炸弹
-	buffer, err := io.ReadAll(io.LimitReader(file, maxCoverBytes+1))
-	closeErr := file.Close()
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return "", err
 	}
-	if closeErr != nil {
-		return "", closeErr
+	if info.Size() > MaxCoverBytes {
+		return "", fmt.Errorf("封面文件过大（超过 %d 字节）: %s", MaxCoverBytes, filePath)
 	}
-	if len(buffer) > maxCoverBytes {
-		return "", fmt.Errorf("封面文件过大（超过 %d 字节）: %s", maxCoverBytes, filePath)
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(buffer))
+	cfg, _, err := image.DecodeConfig(file)
 	if err != nil {
 		return "", fmt.Errorf("image decode error %s: %w", filePath, err)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxCoverPixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxCoverPixels/cfg.Height {
 		return "", fmt.Errorf("封面尺寸异常 %dx%d: %s", cfg.Width, cfg.Height, filePath)
 	}
-
-	img, _, err := image.Decode(bytes.NewReader(buffer))
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	pixels := int64(cfg.Width * cfg.Height)
+	if err := coverPixels.Acquire(ctx, pixels); err != nil {
+		return "", err
+	}
+	defer coverPixels.Release(pixels)
+	img, _, err := image.Decode(file)
 	if err != nil {
 		return "", fmt.Errorf("image decode error %s: %w", filePath, err)
 	}
@@ -95,32 +102,21 @@ func ResizeCover(filePath string) (string, error) {
 	width := img.Bounds().Dx()
 	height := img.Bounds().Dy()
 
-	var m image.Image
-	if width/height >= 1 {
-		m = resize.Resize(320, uint(height)*320/uint(width), img, resize.Lanczos3)
-	} else {
-		m = resize.Resize(uint(width*320/height), 320, img, resize.Lanczos3)
-	}
-
-	newImag := image.NewNRGBA(image.Rect(0, 0, 320, 320))
-	if m.Bounds().Dx() > m.Bounds().Dy() {
-		draw.Draw(newImag, image.Rectangle{
-			Min: image.Point{Y: (320 - m.Bounds().Dy()) / 2},
-			Max: image.Point{X: 320, Y: 320},
-		}, m, m.Bounds().Min, draw.Src)
-	} else {
-		draw.Draw(newImag, image.Rectangle{
-			Min: image.Point{X: (320 - m.Bounds().Dx()) / 2},
-			Max: image.Point{X: 320, Y: 320},
-		}, m, m.Bounds().Min, draw.Src)
-	}
+	const side = 320
+	long := max(width, height)
+	w, h := max(1, width*side/long), max(1, height*side/long)
+	resized := resize.Resize(uint(w), uint(h), img, resize.Lanczos3)
+	thumb := image.NewRGBA(image.Rect(0, 0, side, side))
+	bounds := resized.Bounds()
+	dst := bounds.Sub(bounds.Min).Add(image.Pt((side-w)/2, (side-h)/2))
+	draw.Draw(thumb, dst, resized, bounds.Min, draw.Src)
 
 	outPath := filePath + ".resize.jpg"
 	out, err := os.Create(outPath)
 	if err != nil {
 		return "", err
 	}
-	if err := jpeg.Encode(out, newImag, nil); err != nil {
+	if err := jpeg.Encode(out, thumb, nil); err != nil {
 		_ = out.Close()
 		return "", err
 	}
