@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,7 +66,7 @@ func TestApplyUpdate(t *testing.T) {
 		oldBuild = "2026-01-01T00:00:00Z"
 		newBuild = "2026-02-01T00:00:00Z"
 	)
-	versionJSON := []byte(`{"version":"1.0.0","build_time":"` + newBuild + `","commit":"abc"}`)
+	var latest VersionInfo
 	var newWasm []byte
 	// 与 GitHub Releases 一样，发布地址先 302 跳转到实际存储
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +74,7 @@ func TestApplyUpdate(t *testing.T) {
 		case "/version.json", "/netease.wasm.gz":
 			http.Redirect(w, r, "/storage"+r.URL.Path, http.StatusFound)
 		case "/storage/version.json":
-			_, _ = w.Write(versionJSON)
+			_ = json.NewEncoder(w).Encode(latest)
 		case "/storage/netease.wasm.gz":
 			_, _ = w.Write(newWasm)
 		default:
@@ -135,13 +136,14 @@ func TestApplyUpdate(t *testing.T) {
 	ctx := context.Background()
 
 	m := load()
+	latest = VersionInfo{Version: m.Info()[0].Version, BuildTime: newBuild}
 	updates, checked, err := m.CheckUpdates(ctx)
 	if err != nil || checked != 1 || len(updates) != 1 || updates[0].Latest.BuildTime != newBuild || updates[0].Current.BuildTime != oldBuild {
 		t.Fatalf("CheckUpdates = %+v, %d, %v", updates, checked, err)
 	}
 
 	// version.json 与下载到的 wasm 不一致时拒绝替换
-	versionJSON = []byte(`{"version":"1.0.0","build_time":"2026-03-01T00:00:00Z"}`)
+	latest.BuildTime = "2026-03-01T00:00:00Z"
 	if _, err := m.ApplyUpdate(ctx, "netease"); err == nil {
 		t.Fatal("不一致的更新应被拒绝")
 	}
@@ -150,13 +152,14 @@ func TestApplyUpdate(t *testing.T) {
 	}
 
 	// sha256 与下载内容不一致时拒绝替换
-	versionJSON = []byte(`{"version":"1.0.0","build_time":"` + newBuild + `","sha256":"` + strings.Repeat("0", 64) + `"}`)
+	latest.BuildTime = newBuild
+	latest.SHA256 = strings.Repeat("0", 64)
 	if _, err := m.ApplyUpdate(ctx, "netease"); err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("sha256 不一致时应拒绝: %v", err)
 	}
 
 	sum := sha256.Sum256(newWasm)
-	versionJSON = []byte(`{"version":"1.0.0","build_time":"` + newBuild + `","sha256":"` + hex.EncodeToString(sum[:]) + `"}`)
+	latest.SHA256 = hex.EncodeToString(sum[:])
 	u, err := m.ApplyUpdate(ctx, "netease")
 	if err != nil || u.Latest.BuildTime != newBuild {
 		t.Fatalf("ApplyUpdate = %+v, %v", u, err)
