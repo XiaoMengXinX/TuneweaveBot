@@ -7,12 +7,18 @@ import (
 // authenticator 实现 pluginsdk.Authenticator，支持扫码与提交 MUSIC_U 两种登录。
 type authenticator struct{}
 
-func (authenticator) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
+func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 	if !client.hasMUSICU() {
 		return pluginsdk.AuthStatus{}, nil
 	}
 	valid, err := client.LoginStatusValid()
-	return pluginsdk.AuthStatus{Authenticated: valid}, err
+	if err != nil {
+		return pluginsdk.AuthStatus{}, err
+	}
+	if !valid {
+		return pluginsdk.AuthStatus{}, client.markExpired()
+	}
+	return pluginsdk.AuthStatus{Authenticated: true}, c.KVDelete("expired")
 }
 
 func (authenticator) Begin(_ *pluginsdk.Context, mode string) (*pluginsdk.AuthChallenge, error) {
@@ -78,5 +84,8 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.SetMUSICU(credential)
-	return c.KVSet("music_u", []byte(credential))
+	if err := c.KVSet("music_u", []byte(credential)); err != nil {
+		return err
+	}
+	return c.KVDelete("expired")
 }

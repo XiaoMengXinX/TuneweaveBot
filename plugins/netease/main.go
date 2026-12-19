@@ -22,7 +22,7 @@ type Config struct {
 var client *apiClient
 
 // pluginVersion 也被 build-plugins.sh 读取，写入发布用的 version.json。
-const pluginVersion = "1.0.1"
+const pluginVersion = "1.1.0"
 
 // 构建时由 -ldflags -X 注入；更新地址只在发布构建中注入，本地构建不参与自动更新。
 var (
@@ -44,7 +44,6 @@ func init() {
 			UpdateURL:        updateURL,
 			VersionURL:       versionURL,
 			Code:             providerCode,
-			AuthRequired:     true,
 			DefaultTagFormat: pluginsdk.TagFormatNetease163Key,
 			Commands: []pluginsdk.Command{
 				{Name: "netease", Description: "使用网易云音乐点歌"},
@@ -78,6 +77,7 @@ func initPlugin(c *pluginsdk.Context, credential string) error {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "invalid plugin config")
 	}
 	client = newAPIClient(pluginsdk.NewHTTPClient(), cfg.Level)
+	client.host = c
 
 	if credential == "" {
 		credential = cfg.MusicU

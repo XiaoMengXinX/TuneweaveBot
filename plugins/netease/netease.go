@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +23,7 @@ const searchCooldown = 15 * time.Minute
 
 // apiClient 是 Music163Api-Go 的薄封装，HTTP 请求经宿主代理。
 type apiClient struct {
+	host   *pluginsdk.Context
 	musicU string
 	level  string
 	http   *http.Client
@@ -44,11 +47,29 @@ func (c *apiClient) swapMUSICU(musicU string) string {
 	return prev
 }
 
+func (c *apiClient) markExpired() error {
+	digest := sha256.Sum256([]byte(c.musicU))
+	return c.host.KVSet("expired", digest[:])
+}
+
 func (c *apiClient) hasMUSICU() bool {
 	return c.musicU != ""
 }
 
 func (c *apiClient) requestData() utils.RequestData {
+	// 登录检查和点歌可能分配到不同实例，只跳过已确认失效的那份凭据。
+	if c.hasMUSICU() {
+		if expired, found, _ := c.host.KVGet("expired"); found {
+			digest := sha256.Sum256([]byte(c.musicU))
+			if bytes.Equal(expired, digest[:]) {
+				return utils.RequestData{HTTPClient: c.http}
+			}
+		}
+	}
+	return c.credentialData()
+}
+
+func (c *apiClient) credentialData() utils.RequestData {
 	data := utils.RequestData{HTTPClient: c.http}
 	if c.musicU != "" {
 		data.Cookies = []*http.Cookie{{Name: "MUSIC_U", Value: c.musicU}}
@@ -59,7 +80,7 @@ func (c *apiClient) requestData() utils.RequestData {
 func (c *apiClient) SongDetail(musicID int) (types.SongsDetailData, error) {
 	detail, err := api.GetSongDetail(c.requestData(), []int{musicID})
 	if err == nil {
-		err = checkSongCode(api.SongDetailAPI, detail.Code)
+		err = c.checkSongCode(api.SongDetailAPI, detail.Code)
 	}
 	return detail, err
 }
@@ -84,13 +105,13 @@ func (c *apiClient) songBatch(id int, extra api.BatchAPI) (*songBatch, error) {
 	if err := json.Unmarshal([]byte(b.Result), &result); err != nil {
 		return nil, err
 	}
-	if err := checkSongCode("batch", result.Code); err != nil {
+	if err := c.checkSongCode("batch", result.Code); err != nil {
 		return nil, err
 	}
 	if result.Detail == nil {
 		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing song detail")
 	}
-	if err := checkSongCode(api.SongDetailAPI, result.Detail.Code); err != nil {
+	if err := c.checkSongCode(api.SongDetailAPI, result.Detail.Code); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -108,9 +129,9 @@ func (c *apiClient) SongDetailAndURL(id int) (types.SongsDetailData, types.Songs
 		return types.SongsDetailData{}, types.SongsURLData{}, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing song URL response")
 	}
 	url := result.URL
-	err = checkSongCode(api.SongUrlAPI, url.Code)
+	err = c.checkSongCode(api.SongUrlAPI, url.Code)
 	if err == nil && len(url.Data) != 0 {
-		err = checkSongCode(api.SongUrlAPI, url.Data[0].Code)
+		err = c.checkSongCode(api.SongUrlAPI, url.Data[0].Code)
 	}
 	return *result.Detail, *url, err
 }
@@ -126,14 +147,19 @@ func (c *apiClient) LyricAndDetail(id int) (types.SongLyricData, types.SongsDeta
 	if result.Lyric == nil {
 		return types.SongLyricData{}, types.SongsDetailData{}, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing lyric response")
 	}
-	return *result.Lyric, *result.Detail, checkSongCode(api.SongLyricAPI, result.Lyric.Code)
+	return *result.Lyric, *result.Detail, c.checkSongCode(api.SongLyricAPI, result.Lyric.Code)
 }
 
-func checkSongCode(endpoint string, code int) error {
-	if code == 0 || code == 200 {
+func (c *apiClient) checkSongCode(endpoint string, code int) error {
+	if (code == 0 && endpoint != "search") || code == 200 {
 		return nil
 	}
 	if code == 301 {
+		if c.hasMUSICU() {
+			if err := c.markExpired(); err != nil {
+				return err
+			}
+		}
 		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, "netease "+endpoint)
 	}
 	if code == 404 && (endpoint == api.SongDetailAPI || endpoint == api.SongLyricAPI) {
@@ -217,7 +243,7 @@ func (c *apiClient) SearchSongs(ctx *pluginsdk.Context, keyword string, limit, o
 		if code == 200 {
 			return items, total, nil
 		}
-		lastErr = apiFailure("search", code)
+		lastErr = c.checkSongCode("search", code)
 		if !isRateLimitCode(code) {
 			return nil, 0, lastErr
 		}
@@ -300,13 +326,20 @@ func extractMUSICU(header http.Header) string {
 }
 
 func (c *apiClient) LoginStatusValid() (bool, error) {
-	result, err := api.GetLoginStatus(c.requestData())
+	result, err := api.GetLoginStatus(c.credentialData())
 	if err != nil {
 		return false, err
 	}
 	switch result.Code {
 	case 200:
-		return result.Profile.UserId != 0, nil
+		if result.Profile.UserId > 0 {
+			return true, nil
+		}
+		var raw struct{ Profile json.RawMessage }
+		if json.Unmarshal([]byte(result.RawJson), &raw) == nil && string(raw.Profile) == "null" {
+			return false, nil
+		}
+		return false, pluginsdk.Fail(pluginsdk.CodeInternal, "网易云未返回有效登录状态")
 	case 301:
 		return false, nil
 	default:
