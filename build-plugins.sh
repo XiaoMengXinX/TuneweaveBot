@@ -25,5 +25,5 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -trimpath \
 gzip -9 -n -f "$OUT_DIR/$NAME.wasm"
 SHA256=$( (sha256sum "$OUT_DIR/$NAME.wasm.gz" 2>/dev/null || shasum -a 256 "$OUT_DIR/$NAME.wasm.gz") | cut -d' ' -f1)
 printf '{"version": "%s", "build_time": "%s", "commit": "%s", "sha256": "%s"}\n' \
-    "$VERSION" "$BUILD_TIME" "$COMMIT_SHA" "$SHA256" > "$OUT_DIR/version.json"
+    "$VERSION" "$BUILD_TIME" "$COMMIT_SHA" "$SHA256" > "$OUT_DIR/${VERSION_FILE:-version.json}"
 echo "$OUT_DIR/$NAME.wasm.gz $VERSION $COMMIT_SHA $BUILD_TIME"
