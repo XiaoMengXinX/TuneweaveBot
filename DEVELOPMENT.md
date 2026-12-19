@@ -42,6 +42,16 @@ TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
 
 最后一条加载YouTube Music 1.3.0及以上版本的真实WASM，用模拟HTTP响应验证cookies.txt导入、Cookie请求头和登录状态。未设置环境变量时，`TestYouTubeCookieWASM`会跳过。修改SDK后先重新构建插件，确保测到新协议。签名和 `n` 参数求解的离线测试在插件目录运行，使用虚构播放器脚本验证裁剪、求解和KV缓存。
 
+## 性能与并发检查
+
+```sh
+go test -race ./internal/bot ./internal/fetch
+go test ./internal/plugin ./internal/tagging ./internal/store -run '^$' \
+  -bench 'Benchmark(HostResponse|ResizeCover|UserSongs)$' -benchmem -count=3
+```
+
+基准分别测量宿主响应编码、封面缩放和个人歌单分页。比较同一台机器、相同Go版本下的结果。`B/op`是单次操作累计分配的字节数，进程峰值还取决于同时运行的任务数和WASM线性内存。
+
 ## 联调时如何判断结果
 
 检查YouTube Music时，分开验证 `auth.status`、`provider.metadata` 和 `provider.resolve`。队列能返回歌名和艺人时，播放器仍可能要求登录。只有音乐站请求可以携带会话凭据。检查公开播放器、播放页、播放器版本脚本和求解脚本时，确认请求未携带Cookie、Authorization或X-Origin，且公开播放器返回的videoId与原请求一致。日志中避免输出Cookie、认证头和临时音频URL。验证完整播放链时，分别记录 `provider.resolve` 得到歌曲和格式、宿主下载器落盘大小与媒体类型、Telegram实际接收文件三步；插件KV缓存只保存按播放器版本裁剪的公开求解代码。
