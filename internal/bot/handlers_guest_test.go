@@ -369,8 +369,10 @@ func TestGuestMusic(t *testing.T) {
 		wantButton    bool
 		wantMetadata  int
 		wantAudio     bool
+		answerError   bool
 	}{
 		{name: "reply text link cached", message: &models.Message{ReplyToMessage: &models.Message{Text: "分享歌曲 " + link}}, cached: &cachedInfo, wantAudio: true},
+		{name: "expired guest query", message: &models.Message{Text: link}, cached: &cachedInfo, wantAudio: true, answerError: true},
 		{name: "reply caption link", message: &models.Message{ReplyToMessage: &models.Message{Caption: link}}, wantText: render.GuestMusicResult("<Song>", "A&B", "Album"), wantButton: true, wantMetadata: 1},
 		{name: "own text link", message: &models.Message{Text: "@testbot " + link}, wantText: render.GuestMusicResult("<Song>", "A&B", "Album"), wantButton: true, wantMetadata: 1},
 		{name: "metadata failure", message: &models.Message{Text: link}, metadataError: true, wantText: render.GuestNoCache, wantButton: true, wantMetadata: 1},
@@ -406,6 +408,8 @@ func TestGuestMusic(t *testing.T) {
 			}
 			setTestProvider(t, a, p)
 			tt.message.GuestQueryID = "query"
+			tt.message.From = &models.User{ID: 42}
+			fake.answerError = tt.answerError
 			a.handleGuest(t.Context(), tg, &models.Update{GuestMessage: tt.message})
 			if !reflect.DeepEqual(fake.methods, []string{"answerGuestQuery"}) {
 				t.Fatalf("requests = %v, want only answerGuestQuery", fake.methods)
@@ -416,6 +420,13 @@ func TestGuestMusic(t *testing.T) {
 			if !tt.wantAudio {
 				fake.checkAnswer(t, "query", tt.wantText, tt.wantButton)
 				return
+			}
+			wantSongs := int64(1)
+			if tt.answerError {
+				wantSongs = 0
+			}
+			if summary, err := st.UserSummary(42); err != nil || summary.Songs != wantSongs {
+				t.Errorf("guest history = %+v, want %d songs, err=%v", summary, wantSongs, err)
 			}
 			result := fake.answers[0].result
 			if result.Type != "document" || result.DocumentFileID != "cached-audio" || result.Title != "A&B - <Song>" || result.ParseMode != models.ParseModeHTML {

@@ -1,4 +1,4 @@
-// Package textx 通用文件名、歌词与 URL 工具。
+// Package textx 通用文件名与歌词工具。
 // 平台相关的链接解析由各 provider 插件自行实现。
 package textx
 
@@ -29,6 +29,9 @@ func SanitizeFilename(name string) string {
 		return name
 	}
 	ext := path.Ext(name)
+	if len(ext) >= maxFilenameBytes {
+		ext = ""
+	}
 	n := maxFilenameBytes - len(ext)
 	for n > 0 && !utf8.RuneStart(name[n]) {
 		n--
@@ -45,14 +48,4 @@ func LrcText(lrc string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-func URLBase(rawURL string) string {
-	if i := strings.IndexByte(rawURL, '?'); i >= 0 {
-		rawURL = rawURL[:i]
-	}
-	if i := strings.IndexByte(rawURL, '#'); i >= 0 {
-		rawURL = rawURL[:i]
-	}
-	return path.Base(rawURL)
 }

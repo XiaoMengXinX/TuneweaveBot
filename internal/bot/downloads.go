@@ -22,9 +22,16 @@ const (
 
 // downloadTracker 记录排队与进行中的下载任务，供面板展示。零值可用。
 type downloadTracker struct {
-	mu     sync.Mutex
-	nextID uint64
-	tasks  map[uint64]*downloadTask
+	flights sync.Map // 规范歌曲键 -> *musicFlight
+	mu      sync.Mutex
+	nextID  uint64
+	tasks   map[uint64]*downloadTask
+}
+
+type musicFlight struct {
+	done    chan struct{}
+	song    store.SongInfo
+	failure *musicFailure
 }
 
 // downloadTask 是一次下载任务的实时状态，字段由 mu 保护。

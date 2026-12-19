@@ -6,22 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-func TestURLBase(t *testing.T) {
-	tests := []struct {
-		url  string
-		want string
-	}{
-		{"https://m801.music.126.net/abc/def.mp3?auth=1&x=2", "def.mp3"},
-		{"https://p1.music.126.net/xxx/cover.jpg", "cover.jpg"},
-		{"https://p1.music.126.net/xxx/cover.jpg#frag", "cover.jpg"},
-	}
-	for _, tt := range tests {
-		if got := URLBase(tt.url); got != tt.want {
-			t.Errorf("URLBase(%q) = %q, want %q", tt.url, got, tt.want)
-		}
-	}
-}
-
 func TestSanitizeFilename(t *testing.T) {
 	got := SanitizeFilename("a/b\\c*d:e?f\"g<h>i|j\nk\r")
 	want := "a b c d e f g h i j k "
@@ -37,6 +21,7 @@ func TestSanitizeFilenameLength(t *testing.T) {
 		ext  string
 	}{
 		{name: artists + " - 秘密戦隊ゴレンジャー [スーパー戦隊“魂”2004 LIVE].mp3", ext: ".mp3"},
+		{name: "song." + artists},
 		{name: "a" + artists + " - 愿世界和平.flac", ext: ".flac"},
 		{name: "ab" + artists + " - 愿世界和平.lrc", ext: ".lrc"},
 	} {

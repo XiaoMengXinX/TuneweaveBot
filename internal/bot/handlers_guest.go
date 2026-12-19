@@ -24,24 +24,27 @@ func (a *App) handleGuest(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 
 	var result models.InlineQueryResult
+	var song store.SongInfo
 	if reply := m.ReplyToMessage; reply != nil && reply.Voice != nil {
 		result = a.guestRecognize(ctx, reply.Voice)
 	} else {
-		result = a.guestMusic(ctx, m)
+		result, song = a.guestMusic(ctx, m)
 	}
 	if _, err := tg.AnswerGuestQuery(ctx, &tgb.AnswerGuestQueryParams{
 		GuestQueryID: m.GuestQueryID,
 		Result:       result,
 	}); err != nil {
 		a.log.Errorln(err)
+	} else if song.FileID != "" {
+		a.recordRequest(messageOrigin(m, sourceGuest), song)
 	}
 }
 
 // guestMusic 访客模式无法上传文件，未缓存的歌曲须先上传到缓存群
-func (a *App) guestMusic(ctx context.Context, m *models.Message) models.InlineQueryResult {
+func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQueryResult, store.SongInfo) {
 	ref, ok := a.guestRef(ctx, m)
 	if !ok {
-		return guestArticle("使用帮助", render.GuestUsage, nil)
+		return guestArticle("使用帮助", render.GuestUsage, nil), store.SongInfo{}
 	}
 	// 缓存键是规范歌曲，节目等子资源先归一
 	canonical := *ref
@@ -49,7 +52,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) models.InlineQu
 		resolved, err := a.providers.Canonicalize(ctx, *ref)
 		if err != nil {
 			a.log.Errorln(err)
-			return guestArticle(a.providerDisplayName(*ref), render.FetchInfoFailed, nil)
+			return guestArticle(a.providerDisplayName(*ref), render.FetchInfoFailed, nil), store.SongInfo{}
 		}
 		canonical = resolved
 	}
@@ -59,13 +62,17 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) models.InlineQu
 	if chatID := a.cacheChat.Load(); songInfo.FileID == "" && chatID != 0 && a.canFetch(canonical.Provider) {
 		var err error
 		// display 也用规范歌曲，让发送的按钮与缓存链接一致（均指向规范歌曲）
-		if songInfo, err = a.cacheMusic(ctx, canonical, canonical, nil, m, chatID); err != nil {
+		songInfo, _, err = a.ensureMusic(ctx, canonical, canonical, musicDelivery{
+			origin: messageOrigin(m, sourceGuest),
+			chatID: chatID,
+			status: func(string) error { return nil },
+		})
+		if err != nil {
 			a.log.Errorln(err)
 		}
 	}
 	if songInfo.FileID != "" {
-		a.recordRequest(messageOrigin(m, sourceGuest), songInfo)
-		return a.cachedMusicResult("music", songInfo, nil)
+		return a.cachedMusicResult("music", songInfo, nil), songInfo
 	}
 
 	text := render.GuestNoCache
@@ -81,7 +88,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) models.InlineQu
 		}
 	}
 	name := a.providerDisplayName(canonical)
-	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(canonical), a.startParam(canonical)))
+	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(canonical), a.startParam(canonical))), store.SongInfo{}
 }
 
 func (a *App) guestRef(ctx context.Context, m *models.Message) (*provider.Ref, bool) {
@@ -92,18 +99,6 @@ func (a *App) guestRef(ctx context.Context, m *models.Message) (*provider.Ref, b
 		return a.messageRef(ctx, m.ReplyToMessage)
 	}
 	return nil, false
-}
-
-func (a *App) cacheMusic(ctx context.Context, ref, display provider.Ref, track *provider.Track, m *models.Message, chatID int64) (store.SongInfo, error) {
-	task, release, err := a.acquireDownload(ctx, messageOrigin(m, sourceGuest), ref)
-	if err != nil {
-		return store.SongInfo{}, err
-	}
-	defer release()
-	if songInfo, ok := a.store.GetByRef(ref.Provider, ref.ID); ok && songInfo.FileID != "" {
-		return songInfo, nil
-	}
-	return a.fetchMusic(ctx, ref, display, track, task, nil, chatID, nil, func(string) error { return nil })
 }
 
 func (a *App) guestRecognize(ctx context.Context, voice *models.Voice) models.InlineQueryResult {

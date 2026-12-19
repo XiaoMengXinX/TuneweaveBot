@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,8 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/tagging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/textx"
 )
+
+const cloudUploadLimit = 50 << 20
 
 var errUploadTooLarge = errors.New(render.UploadTooLarge)
 
@@ -217,6 +218,9 @@ func messageTarget(m *models.Message, source string) musicTarget {
 
 // recordRequest 写入一条点歌记录；统计数据缺一行不影响点歌，失败只记日志。
 func (a *App) recordRequest(origin requestOrigin, songInfo store.SongInfo) {
+	if songInfo.ID == 0 {
+		return
+	}
 	if err := a.store.RecordRequest(origin.userID, origin.chatID, songInfo.ID, origin.source); err != nil {
 		a.log.Errorln(err)
 	}
@@ -243,28 +247,23 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		}
 		canonical = resolved
 	}
-	displayTrack := func() *provider.Track {
-		if ref.Sub == "" {
+	displayTrack := func(info store.SongInfo) *provider.Track {
+		if ref.Sub == "" || info.Provider != canonical.Provider || info.TrackID != canonical.ID {
 			return nil
 		}
 		return &provider.Track{Ref: canonical, PageURL: a.refLink(ref), ShareText: a.providers.ShareURL(canonical)}
 	}
 
-	cached := func() (store.SongInfo, bool) {
-		// FileID 为空的缓存行（手动插入或仅存了元数据）不算命中，否则会尝试 os.Open("")
-		info, ok := a.store.GetByRef(canonical.Provider, canonical.ID)
-		return info, ok && info.FileID != ""
-	}
 	sendHit := func(songInfo store.SongInfo, statusMsgID int, status func(string) error) error {
-		if _, err := a.sendMusic(ctx, songInfo, displayTrack(), "", "", chatID, reply, nil); err != nil {
-			a.showDownloadFailed(status, songInfo, render.SendFailed)
+		if _, err := a.sendMusic(ctx, songInfo, displayTrack(songInfo), "", "", chatID, reply, nil); err != nil {
+			a.showStatus(status, downloadFailureText(songInfo, render.SendFailed))
 			return err
 		}
 		a.recordRequest(target.origin, songInfo)
 		return a.deleteMessage(ctx, chatID, statusMsgID)
 	}
 
-	if songInfo, ok := cached(); ok {
+	if songInfo, ok := a.store.GetByRef(canonical.Provider, canonical.ID); ok && songInfo.FileID != "" {
 		if onInfo != nil {
 			onInfo(songInfo)
 		}
@@ -290,14 +289,17 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 	}
 	status := a.statusEditor(ctx, chatID, msgResult.ID)
 
-	task, release, err := a.acquireDownload(ctx, target.origin, canonical)
+	songInfo, hit, err := a.ensureMusic(ctx, canonical, ref, musicDelivery{
+		origin: target.origin,
+		onInfo: onInfo,
+		chatID: chatID,
+		reply:  reply,
+		status: status,
+	})
 	if err != nil {
 		return err
 	}
-	defer release()
-
-	// 等待下载位时缓存可能已被其他任务填充
-	if songInfo, ok := cached(); ok {
+	if hit {
 		if onInfo != nil {
 			onInfo(songInfo)
 		}
@@ -307,103 +309,150 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		return sendHit(songInfo, msgResult.ID, status)
 	}
 
-	songInfo, err := a.fetchMusic(ctx, canonical, ref, nil, task, onInfo, chatID, reply, status)
-	if err != nil {
-		return err
-	}
 	a.recordRequest(target.origin, songInfo)
 	return a.deleteMessage(ctx, chatID, msgResult.ID)
 }
 
-// fetchMusic 下载歌曲上传到 chatID 并写入缓存，失败原因已经由 status 展示；
-// 进度同时记录到 task，task 来自 acquireDownload。
-func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *provider.Track, task *downloadTask, onInfo func(store.SongInfo),
-	chatID int64, reply *models.ReplyParameters, status func(string) error) (store.SongInfo, error) {
+// musicFailure 只共享音源和文件处理错误。聊天权限或请求取消由每位用户单独处理。
+type musicFailure struct {
+	text  string
+	cause error
+}
+
+func (e *musicFailure) Error() string { return e.cause.Error() }
+func (e *musicFailure) Unwrap() error { return e.cause }
+
+type musicDelivery struct {
+	origin requestOrigin
+	onInfo func(store.SongInfo)
+	chatID int64
+	reply  *models.ReplyParameters
+	status func(string) error
+}
+
+func (a *App) ensureMusic(ctx context.Context, ref, display provider.Ref, delivery musicDelivery) (store.SongInfo, bool, error) {
+	song, hit, err := a.downloadOnce(ctx, ref, display, delivery)
+	// 切换音源前释放原下载位，备用歌曲和直接点播它的请求共享同一份文件。
+	if errors.Is(err, provider.ErrAuthRequired) {
+		if dest := a.authFallback(ref.Provider); dest != "" {
+			a.showStatus(delivery.status, render.MatchingTrack(a.providerDisplay(dest)))
+			next, matchErr := a.matchFallback(ctx, ref, dest)
+			if matchErr != nil {
+				a.showStatus(delivery.status, render.MatchFailed(a.providerDisplay(dest)))
+				return song, false, matchErr
+			}
+			song, hit, err = a.downloadOnce(ctx, next, next, delivery)
+		}
+	}
+	if failure, ok := errors.AsType[*musicFailure](err); ok {
+		a.showStatus(delivery.status, failure.text)
+	}
+	return song, hit, err
+}
+
+func (a *App) downloadOnce(ctx context.Context, ref, display provider.Ref, delivery musicDelivery) (song store.SongInfo, hit bool, err error) {
+	key := ref.Key()
+	flight := &musicFlight{done: make(chan struct{})}
+	for {
+		current, loaded := a.downloads.flights.LoadOrStore(key, flight)
+		if !loaded {
+			break
+		}
+		other := current.(*musicFlight)
+		select {
+		case <-ctx.Done():
+			return song, false, ctx.Err()
+		case <-other.done:
+			if other.failure != nil {
+				if delivery.onInfo != nil && other.song.SongName != "" {
+					delivery.onInfo(other.song)
+				}
+				return other.song, false, other.failure
+			}
+			if other.song.FileID != "" {
+				return other.song, true, nil
+			}
+		}
+	}
+	defer func() {
+		a.downloads.flights.Delete(key)
+		close(flight.done)
+	}()
+
+	task, release, err := a.acquireDownload(ctx, delivery.origin, ref)
+	if err != nil {
+		return song, false, err
+	}
+	defer release()
+	if cached, ok := a.store.GetByRef(ref.Provider, ref.ID); ok && cached.FileID != "" {
+		flight.song = cached
+		return cached, true, nil
+	}
+	song, err = a.fetchMusic(ctx, ref, display, task, delivery)
+	if ctx.Err() == nil {
+		flight.failure, _ = errors.AsType[*musicFailure](err)
+		flight.song = song
+	}
+	return song, false, err
+}
+
+func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *downloadTask, delivery musicDelivery) (store.SongInfo, error) {
 	var songInfo store.SongInfo
+	status, onInfo, chatID, reply := delivery.status, delivery.onInfo, delivery.chatID, delivery.reply
+	fail := func(text string, err error) (store.SongInfo, error) {
+		return songInfo, &musicFailure{text: text, cause: err}
+	}
+	fileFailure := func(reason string, err error) (store.SongInfo, error) {
+		return fail(downloadFailureText(songInfo, reason), err)
+	}
 	if err := status(render.FetchInfo); err != nil {
 		return songInfo, err
 	}
 	interval := statusInterval(chatID)
 
-	if track == nil {
-		// 插件在 resolve 内经 media.download 下载时的进度
-		due := throttle(interval)
-		resolveCtx := plugin.WithDownloadProgress(ctx, func(p plugin.DownloadProgress) {
-			task.setTitle(p.Title, p.Album)
-			task.progress(phaseResolving, p.Written, p.Total)
-			if !due() {
-				return
+	// 插件在 resolve 内经 media.download 下载时的进度
+	due := throttle(interval)
+	resolveCtx := plugin.WithDownloadProgress(ctx, func(p plugin.DownloadProgress) {
+		task.setTitle(p.Title, p.Album)
+		task.progress(phaseResolving, p.Written, p.Total)
+		if !due() {
+			return
+		}
+		text := render.TransferWithInfo(p.Title, p.Album, "", render.Downloading, p.Speed, p.Written, p.Total)
+		if err := status(text); err != nil {
+			a.log.Errorln(err)
+		}
+	})
+	var track *provider.Track
+	var err error
+	if a.auth.CanDownload(ref.Provider) {
+		track, err = a.providers.Resolve(resolveCtx, ref)
+	} else {
+		err = provider.ErrAuthRequired
+	}
+	if err != nil {
+		if track != nil {
+			a.fillSongInfo(&songInfo, track, ref, task.origin)
+			if onInfo != nil {
+				onInfo(songInfo)
 			}
-			text := render.TransferWithInfo(p.Title, p.Album, "", render.Downloading, p.Speed, p.Written, p.Total)
-			if err := status(text); err != nil {
-				a.log.Errorln(err)
-			}
-		})
-		var resolved *provider.Track
-		var err error
-		if a.auth.CanDownload(ref.Provider) {
-			resolved, err = a.providers.Resolve(resolveCtx, ref)
-		} else {
-			err = provider.ErrAuthRequired
+		}
+		if errors.Is(err, provider.ErrRateLimited) {
+			return fail(render.PlatformLimited, err)
 		}
 		if errors.Is(err, provider.ErrAuthRequired) {
 			a.pauseDownloads(a.workCtx, ref.Provider)
-			if dest := a.authFallback(ref.Provider); dest != "" {
-				a.showStatus(status, render.MatchingTrack(a.providerDisplay(dest)))
-				ref, err = a.matchFallback(ctx, ref, dest)
-				if err != nil {
-					a.showStatus(status, render.MatchFailed(a.providerDisplay(dest)))
-					return songInfo, err
-				}
-				display = ref
-				task.mu.Lock()
-				task.ref = ref
-				task.mu.Unlock()
-				if cached, ok := a.store.GetByRef(ref.Provider, ref.ID); ok && cached.FileID != "" {
-					if onInfo != nil {
-						onInfo(cached)
-					}
-					_, err := a.sendMusic(ctx, cached, nil, "", "", chatID, reply, nil)
-					if err != nil {
-						a.showDownloadFailed(status, cached, render.SendFailed)
-					}
-					return cached, err
-				}
-				resolved, err = a.providers.Resolve(resolveCtx, ref)
-				if errors.Is(err, provider.ErrAuthRequired) {
-					a.pauseDownloads(a.workCtx, ref.Provider)
-				}
-			}
+			return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), err)
 		}
-		if err != nil {
-			if resolved != nil {
-				a.fillSongInfo(&songInfo, resolved, ref, task.origin)
-				if onInfo != nil {
-					onInfo(songInfo)
-				}
-			}
-			if errors.Is(err, provider.ErrRateLimited) {
-				a.showStatus(status, render.PlatformLimited)
-				return songInfo, err
-			}
-			if errors.Is(err, provider.ErrAuthRequired) {
-				a.showStatus(status, render.CookieExpired(a.providerDisplay(ref.Provider)))
-				return songInfo, err
-			}
-			var noAudio *provider.NoAudioError
-			if errors.As(err, &noAudio) {
-				a.showStatus(status, render.NoAudio(noAudio.Reason))
-				return songInfo, fmt.Errorf("%s: %s %s, %v", render.NoAudioLog, ref.Provider, ref.ID, noAudio)
-			}
-			a.showStatus(status, render.FetchInfoFailed)
-			return songInfo, err
+		var noAudio *provider.NoAudioError
+		if errors.As(err, &noAudio) {
+			return fail(render.NoAudio(noAudio.Reason), fmt.Errorf("%s: %s %s, %v", render.NoAudioLog, ref.Provider, ref.ID, noAudio))
 		}
-		if resolved == nil {
-			// provider 返回 (nil, nil)：没有可用结果，否则后续解引用会 panic
-			a.showStatus(status, render.FetchInfoFailed)
-			return songInfo, fmt.Errorf("%s: music %s 返回空结果", render.FetchInfoFailed, ref.ID)
-		}
-		track = resolved
+		return fail(render.FetchInfoFailed, err)
+	}
+	if track == nil {
+		// provider 返回 (nil, nil)：没有可用结果，否则后续解引用会 panic
+		return fail(render.FetchInfoFailed, fmt.Errorf("%s: music %s 返回空结果", render.FetchInfoFailed, ref.ID))
 	}
 	a.fillSongInfo(&songInfo, track, ref, task.origin)
 	task.setSong(songInfo)
@@ -415,37 +464,33 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 		track.PageURL = a.refLink(display)
 	}
 	if track.AudioURL == "" {
-		a.showStatus(status, render.GetURLFailed)
-		return songInfo, fmt.Errorf("%s: music %s", render.GetURLFailed, ref.ID)
+		return fail(render.GetURLFailed, fmt.Errorf("%s: music %s", render.GetURLFailed, ref.ID))
 	}
-	allowPrivate := a.cfg.Plugins.AllowPrivateNetworks
 	// 插件经 media.* 写入的文件：宿主直接取用，不走 URL 下载/校验。
 	mediaPath := a.plugins.MediaPath(track.AudioURL)
-	if mediaPath == "" {
-		if err := fetch.ValidateURL(ctx, track.AudioURL, allowPrivate); err != nil {
-			a.showStatus(status, render.DownloadFailed)
-			return songInfo, err
-		}
+	var limit int64
+	if !a.cfg.Bot.LocalMode {
+		limit = cloudUploadLimit
+	}
+	if mediaPath == "" && limit > 0 && track.Size > limit {
+		return fail(render.UploadTooLarge, errUploadTooLarge)
 	}
 
-	coverURL := track.CoverURL
-	if coverURL != "" {
-		if err := fetch.ValidateURL(ctx, coverURL, allowPrivate); err != nil {
+	dir, err := os.MkdirTemp(a.cacheDir, "song-")
+	if err != nil {
+		if mediaPath != "" {
+			_ = os.Remove(mediaPath)
+		}
+		return fileFailure(render.ProcessFailed, err)
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
 			a.log.Errorln(err)
-			coverURL = ""
 		}
-	}
-
-	timeStamp := time.Now().UnixMicro()
-	var musicFileName string
-	if mediaPath != "" {
-		musicFileName = fmt.Sprintf("%d-%s", timeStamp, filepath.Base(mediaPath))
-	} else {
-		musicFileName = fmt.Sprintf("%d-%s", timeStamp, textx.URLBase(track.AudioURL))
-	}
-	musicPath := filepath.Join(a.cacheDir, musicFileName)
-
-	due := throttle(interval)
+	}()
+	name := songFileName(songInfo.SongArtists, songInfo.SongName, songInfo.FileExt)
+	filePath := filepath.Join(dir, name)
+	due = throttle(interval)
 	onProgress := func(p fetch.Progress) {
 		task.progress(phaseDownloading, p.Written, p.Total)
 		if !due() {
@@ -462,13 +507,15 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 
 	if mediaPath != "" {
 		// 插件已在 resolve 内落盘到缓存目录下，rename 即可
-		if err := os.Rename(mediaPath, musicPath); err != nil {
+		if err := os.Rename(mediaPath, filePath); err != nil {
 			_ = os.Remove(mediaPath)
-			a.showDownloadFailed(status, songInfo, render.DownloadFailed)
-			return songInfo, err
+			return fileFailure(render.DownloadFailed, err)
 		}
 		// media 路径下插件不提供 Size，以落盘文件为准
-		if info, err := os.Stat(musicPath); err == nil {
+		if info, err := os.Stat(filePath); err == nil {
+			if limit > 0 && info.Size() > limit {
+				return fail(render.UploadTooLarge, errUploadTooLarge)
+			}
 			songInfo.MusicSize = int(info.Size())
 		}
 	} else {
@@ -478,49 +525,33 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 		}
 		if err := a.dl.DownloadMusic(ctx, fetch.Request{
 			URL:      track.AudioURL,
-			FileName: musicFileName,
+			FileName: filepath.Join(filepath.Base(dir), name),
+			MaxBytes: limit,
 			Policy:   track.Download,
 		}, onProgress); err != nil {
-			a.showDownloadFailed(status, songInfo, render.DownloadFailed)
-			return songInfo, err
+			if errors.Is(err, fetch.ErrTooLarge) {
+				return fail(render.UploadTooLarge, errUploadTooLarge)
+			}
+			return fileFailure(render.DownloadFailed, err)
 		}
 	}
 
 	task.setPhase(phaseProcessing)
 
-	// 音频下载成功后立即注册清理，确保后续任一步骤失败都不残留临时文件
-	var picPath, resizePicPath, newDir string
-	filePath := musicPath
-	defer func() {
-		for _, f := range []string{filePath, musicPath, resizePicPath, picPath} {
-			if f == "" {
-				continue
-			}
-			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-				a.log.Errorln(err)
-			}
-		}
-		if newDir != "" {
-			if err := os.RemoveAll(newDir); err != nil {
-				a.log.Errorln(err)
-			}
-		}
-	}()
-
+	var picPath, resizePicPath string
 	if track.MD5 != "" {
-		if err := fetch.VerifyMD5(musicPath, track.MD5); err != nil {
-			a.showDownloadFailed(status, songInfo, render.Md5VerFailed)
-			return songInfo, err
+		if err := fetch.VerifyMD5(filePath, track.MD5); err != nil {
+			return fileFailure(render.Md5VerFailed, err)
 		}
 	}
 
 	// 封面失败不阻断发歌
-	if coverURL != "" {
-		picName := fmt.Sprintf("%d-%s", timeStamp, textx.URLBase(coverURL))
-		if err := a.dl.DownloadFile(ctx, fetch.Request{URL: coverURL, FileName: picName, MaxBytes: tagging.MaxCoverBytes}); err != nil {
+	if track.CoverURL != "" {
+		picName := filepath.Join(filepath.Base(dir), "cover")
+		if err := a.dl.DownloadFile(ctx, fetch.Request{URL: track.CoverURL, FileName: picName, MaxBytes: tagging.MaxCoverBytes}); err != nil {
 			a.log.Errorln(err)
 		} else {
-			picPath = filepath.Join(a.cacheDir, picName)
+			picPath = filepath.Join(dir, "cover")
 			resized, err := tagging.ResizeCover(ctx, picPath)
 			if err != nil {
 				a.log.Errorln(err)
@@ -545,32 +576,21 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 		}
 	}
 
-	newDir = filepath.Join(a.cacheDir, strconv.FormatInt(timeStamp, 10))
-	if err := os.Mkdir(newDir, os.ModePerm); err != nil {
-		a.showDownloadFailed(status, songInfo, render.ProcessFailed)
+	if err := ctx.Err(); err != nil {
 		return songInfo, err
 	}
-	filePath = filepath.Join(newDir, songFileName(songInfo.SongArtists, songInfo.SongName, songInfo.FileExt))
-	if err := os.Rename(musicPath, filePath); err != nil {
-		a.log.Errorln(err)
-		filePath = musicPath
-	}
-
 	if err := tagging.Write(filePath, musicPic, track.TagFormat, track.TagPayload); err != nil {
-		a.showDownloadFailed(status, songInfo, render.ProcessFailed)
-		return songInfo, err
+		return fileFailure(render.ProcessFailed, err)
 	}
 
-	if !a.cfg.Bot.LocalMode {
+	if limit > 0 {
 		// 封面和标签也占用 Bot API 的上传额度。
 		info, err := os.Stat(filePath)
 		if err != nil {
-			a.showDownloadFailed(status, songInfo, render.ProcessFailed)
-			return songInfo, err
+			return fileFailure(render.ProcessFailed, err)
 		}
-		if info.Size() > 50<<20 {
-			a.showStatus(status, render.UploadTooLarge)
-			return songInfo, errUploadTooLarge
+		if info.Size() > limit {
+			return fail(render.UploadTooLarge, errUploadTooLarge)
 		}
 	}
 	if err := status(render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.Uploading)); err != nil {
@@ -586,7 +606,7 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 	audio, err := a.sendMusic(ctx, songInfo, track, filePath, resizePicPath, chatID, reply, progress)
 	stopProgress()
 	if err != nil {
-		a.showDownloadFailed(status, songInfo, render.SendFailed)
+		a.showStatus(status, downloadFailureText(songInfo, render.SendFailed))
 		return songInfo, err
 	}
 
@@ -600,10 +620,14 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, track *
 	case audio.Document != nil:
 		songInfo.FileID = audio.Document.FileID
 	default:
-		a.showDownloadFailed(status, songInfo, render.SendFailed)
+		a.showStatus(status, downloadFailureText(songInfo, render.SendFailed))
 		return songInfo, fmt.Errorf("发送后未返回文件 ID: music %s", ref.ID)
 	}
-	return songInfo, a.store.Save(&songInfo)
+	if err := a.store.Save(&songInfo); err != nil {
+		a.log.Errorf("保存歌曲缓存失败: %v", err)
+		songInfo.ID = 0
+	}
+	return songInfo, nil
 }
 
 func (a *App) fillSongInfo(songInfo *store.SongInfo, track *provider.Track, ref provider.Ref, origin requestOrigin) {
@@ -656,8 +680,8 @@ func (a *App) showStatus(status func(string) error, text string) {
 }
 
 // 错误详情可能含服务器 IP、下载直链等，只展示错误类型，详情由调用方记录日志
-func (a *App) showDownloadFailed(status func(string) error, songInfo store.SongInfo, reason string) {
-	a.showStatus(status, render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, reason+"\n"+render.RetryLater))
+func downloadFailureText(songInfo store.SongInfo, reason string) string {
+	return render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, reason+"\n"+render.RetryLater)
 }
 
 func (a *App) musicCaption(songInfo store.SongInfo) string {

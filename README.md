@@ -243,7 +243,9 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
 
-**上传大小**按写入标签和封面后的文件计算。云端Bot API单次上传上限为50 MiB，已有的Telegram文件可通过 `file_id` 重发。自建Bot API启用 `--local` 并配置 `[bot] local_mode = true` 后使用本地模式。
+**下载与识曲**共用 `[download] concurrency` 个任务位，语音在取得任务位后才开始读取。多人同时点同一首歌时，首次上传成功后，其他请求用Telegram的 `file_id` 分别回复。
+
+**上传大小**以写入标签和封面后的文件为准。云端Bot API单次上传上限为50 MiB。直链音源已知超限时会提前提示，大小未知时在下载中检查。已有的Telegram文件仍可通过 `file_id` 重发。自建Bot API启用 `--local` 并配置 `[bot] local_mode = true` 后使用本地模式。
 
 **插件更新**：发布版插件按 `[plugins] update_cron`（默认每天 4:00）检查更新，远端版本号更大或
 版本相同但构建更新时，向管理员发送「立即更新」按钮（24 小时内有效，仅可用一次）。更新前校验
