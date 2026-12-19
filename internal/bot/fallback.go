@@ -2,7 +2,10 @@ package bot
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
@@ -26,7 +29,25 @@ func (a *App) canFetch(name string) bool {
 	return a.auth.CanDownload(name) || a.authFallback(name) != ""
 }
 
+type matchKey struct {
+	source, dest string
+}
+
 func (a *App) matchFallback(ctx context.Context, ref provider.Ref, dest string) (provider.Ref, error) {
+	key := matchKey{source: ref.Key(), dest: dest}
+	if found, ok := a.matches.get(key, time.Now()); ok {
+		return found, nil
+	}
+	found, err := a.findFallback(ctx, ref, dest)
+	if err == nil {
+		cached := found
+		cached.ResolveData = ""
+		a.matches.store(key, cached, time.Now(), searchCacheTTL)
+	}
+	return found, err
+}
+
+func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (provider.Ref, error) {
 	src, err := a.providers.Metadata(ctx, ref)
 	if err != nil {
 		return provider.Ref{}, err
@@ -34,55 +55,176 @@ func (a *App) matchFallback(ctx context.Context, ref provider.Ref, dest string) 
 	if src == nil || src.Title == "" || len(src.Artists) == 0 || src.DurationMS <= 0 {
 		return provider.Ref{}, provider.ErrNoResult
 	}
-	key := a.searchCacheKeyOf(dest, src.Title+" "+src.Artists[0])
-	items, err := a.searchProvider(ctx, key)
-	if err != nil {
-		return provider.Ref{}, err
+	locale := songLocale(src.Title + " " + src.Artists[0])
+	var originalItems []provider.TrackSummary
+	type pendingRelease struct {
+		ref    provider.Ref
+		source *provider.TrackSummary
+		locale string
 	}
-	title, artist := matchText(src.Title), matchText(src.Artists[0])
-	if title == "" || artist == "" {
-		return provider.Ref{}, provider.ErrNoResult
-	}
-	var best provider.Ref
-	// 搜索结果只精确到整秒，保留版本名并在同名同艺人中选时长最接近的录音。
-	bestDelta := 0
-	for _, item := range items {
-		if item.Provider != dest || item.ID == "" || item.DurationMS <= 0 || len(item.Artists) == 0 ||
-			matchText(item.Title) != title || matchText(item.Artists[0]) != artist || len(item.Artists) != len(src.Artists) {
-			continue
+	var pending []pendingRelease
+	find := func(song *provider.TrackSummary, query, lang string) (provider.Ref, error) {
+		if err := ctx.Err(); err != nil {
+			return provider.Ref{}, err
 		}
-		same := true
-		for i := 1; i < len(src.Artists); i++ {
-			if matchText(src.Artists[i]) != matchText(item.Artists[i]) {
-				same = false
+		key := a.searchCacheKeyOf(dest, query+" "+song.Artists[0])
+		key.locale = lang
+		items, err := a.searchProvider(ctx, key)
+		if err != nil {
+			return provider.Ref{}, err
+		}
+		remaining := items
+		for {
+			best, verify := fallbackCandidate(*song, dest, remaining)
+			if best.ID == "" {
 				break
 			}
+			if !verify {
+				return best, nil
+			}
+			meta, err := a.providers.Recording(ctx, best, lang)
+			if err != nil && !noRecording(err) {
+				return provider.Ref{}, err
+			}
+			if err == nil && playerMatches(*src, *song, *meta) {
+				return best, nil
+			}
+			// 缓存中的切片由其他请求共享，跳过未通过复核的候选时保留原结果。
+			remaining = slices.DeleteFunc(slices.Clone(remaining), func(item provider.TrackSummary) bool { return item.ID == best.ID })
 		}
-		if !same {
-			continue
+		if lang == "" && query == src.Title {
+			originalItems = items
+		} else if lang != "" {
+			if paired := bilingualCandidate(*src, *song, dest, items, originalItems); paired.ID != "" {
+				return paired, nil
+			}
 		}
-		delta := item.DurationMS - src.DurationMS
-		if delta < 0 {
-			delta = -delta
+		for _, near := range releaseCandidates(*song, dest, items) {
+			pending = append(pending, pendingRelease{near, song, lang})
 		}
-		if delta > 1000 {
-			continue
+		// 英文元数据有时缺少语言线索，改用时长相符的首个搜索结果。
+		if locale == "" && len(items) > 0 && durationDelta(items[0].DurationMS, song.DurationMS) <= 1000 {
+			locale = songLocale(items[0].Title + " " + strings.Join(items[0].Artists, " "))
 		}
-		if best.ID == "" || delta < bestDelta {
-			best, bestDelta = item.Ref, delta
-		}
-	}
-	if best.ID == "" {
 		return provider.Ref{}, provider.ErrNoResult
 	}
-	return best, nil
+	queries := []string{src.Title}
+	if original, alias, ok := strings.Cut(src.Title, " - "); ok && hasCJK(original) && isTranslation(alias) {
+		queries = append(queries, alias, original)
+	}
+	for _, query := range queries {
+		if best, err := find(src, query, ""); !noRecording(err) {
+			return best, err
+		}
+	}
+	if locale != "" {
+		local, err := a.providers.Recording(ctx, ref, locale)
+		if err != nil && !noRecording(err) {
+			return provider.Ref{}, err
+		}
+		if local != nil && local.Title != "" && len(local.Artists) > 0 && local.DurationMS == src.DurationMS {
+			// 原搜索结果可能已经包含两种语言的歌名，先用同一 ID 的本地化署名复核。
+			if paired := bilingualCandidate(*src, *local, dest, originalItems, nil); paired.ID != "" {
+				return paired, nil
+			}
+			if best, err := find(local, local.Title, locale); !noRecording(err) {
+				return best, err
+			}
+		}
+	}
+	for _, candidate := range pending {
+		if err := ctx.Err(); err != nil {
+			return provider.Ref{}, err
+		}
+		best, err := a.verifyRelease(ctx, ref, candidate.ref, *candidate.source, candidate.locale)
+		if !noRecording(err) {
+			return best, err
+		}
+	}
+	return provider.Ref{}, provider.ErrNoResult
 }
 
-func matchText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) {
-			return -1
+func playerMatches(src, local, player provider.TrackSummary) bool {
+	if player.DurationMS <= 0 || durationDelta(player.DurationMS, src.DurationMS) > 1000 {
+		return false
+	}
+	if player.Title == "" {
+		return true
+	}
+	name, _ := recordingCredits(player)
+	for _, song := range []provider.TrackSummary{src, local} {
+		raw, _ := recordingCredits(song)
+		title := matchText(raw)
+		if matchText(name) == title || hasTitleAlias(name, title) {
+			return true
 		}
-		return unicode.ToLower(r)
-	}, s)
+	}
+	return false
+}
+
+func noRecording(err error) bool {
+	return errors.Is(err, provider.ErrNoResult) || errors.Is(err, provider.ErrUnsupported) || errors.Is(err, provider.ErrNotFound)
+}
+
+func songLocale(text string) string {
+	var locale string
+	for _, r := range text {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			return "ja"
+		case unicode.Is(unicode.Hangul, r):
+			return "ko"
+		case unicode.Is(unicode.Han, r):
+			locale = "zh-TW"
+		}
+	}
+	return locale
+}
+
+func durationDelta(a, b int) int {
+	return max(a, b) - min(a, b)
+}
+
+func fallbackCandidate(src provider.TrackSummary, dest string, items []provider.TrackSummary) (provider.Ref, bool) {
+	raw, artists := recordingCredits(src)
+	title := matchText(raw)
+	if title == "" || len(artists) == 0 || artists[0] == "" {
+		return provider.Ref{}, false
+	}
+	var best provider.Ref
+	var bestExact bool
+	var bestDelta int
+	for _, item := range items {
+		if item.Provider != dest || item.ID == "" || item.DurationMS <= 0 || len(item.Artists) == 0 {
+			continue
+		}
+		delta := durationDelta(item.DurationMS, src.DurationMS)
+		// 搜索时长实测比播放器最多多出两秒，超出一秒的候选还要核对播放器。
+		if delta > 3000 {
+			continue
+		}
+		name, credits := recordingCredits(item)
+		if !slices.Equal(artists, credits) && !(len(artists) == 1 && len(credits) == 1 && artistAlias(artists[0], item.Artists[0])) {
+			continue
+		}
+		exact := matchText(name) == title
+		if !exact && !hasTitleAlias(name, title) && !albumTitleAlias(name, raw, item.Album) {
+			continue
+		}
+		if best.ID == "" || betterCandidate(delta, exact, bestDelta, bestExact) {
+			best, bestExact, bestDelta = item.Ref, exact, delta
+		}
+	}
+	return best, bestDelta > 1000
+}
+
+// 优先选无需复核的结果，再比完整歌名和时差。
+func betterCandidate(delta int, exact bool, bestDelta int, bestExact bool) bool {
+	if (delta > 1000) != (bestDelta > 1000) {
+		return delta <= 1000
+	}
+	if exact != bestExact {
+		return exact
+	}
+	return delta < bestDelta
 }

@@ -25,21 +25,26 @@ const (
 	searchCacheSize = 256
 )
 
-// searchCache 按 (provider, 关键词) 缓存搜索结果。/search 翻页、面板搜索、关键词点歌、
+// searchCache 按 (provider, 语言, 关键词) 缓存搜索结果。/search 翻页、面板搜索、关键词点歌、
 // inline 搜索与歌词搜索都从这里取，同一关键词在有效期内只请求一次音乐平台。零值可用。
 type searchCache struct {
-	mu      sync.Mutex
-	entries map[searchCacheKey]searchCacheEntry
-	group   singleflight.Group
+	resultCache[searchCacheKey, []provider.TrackSummary]
+	group singleflight.Group
 }
 
 type searchCacheKey struct {
 	provider string
 	keyword  string
+	locale   string
 }
 
-type searchCacheEntry struct {
-	items   []provider.TrackSummary
+type resultCache[K comparable, V any] struct {
+	mu      sync.Mutex
+	entries map[K]cacheEntry[V]
+}
+
+type cacheEntry[V any] struct {
+	value   V
 	at      time.Time
 	expires time.Time
 }
@@ -52,26 +57,35 @@ func (a *App) searchCacheKeyOf(providerName, keyword string) searchCacheKey {
 	return searchCacheKey{provider: providerName, keyword: strings.Join(strings.Fields(keyword), " ")}
 }
 
-func (c *searchCache) get(key searchCacheKey, now time.Time) ([]provider.TrackSummary, bool) {
+func (c *resultCache[K, V]) get(key K, now time.Time) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if ok && !now.Before(entry.expires) {
 		delete(c.entries, key)
-		return nil, false
+		var zero V
+		return zero, false
 	}
-	return entry.items, ok
+	return entry.value, ok
 }
 
 // put 写入结果，没有结果时按 searchEmptyTTL 缓存。
 func (c *searchCache) put(key searchCacheKey, items []provider.TrackSummary, now time.Time) {
+	ttl := searchCacheTTL
+	if len(items) == 0 {
+		ttl = searchEmptyTTL
+	}
+	c.store(key, items, now, ttl)
+}
+
+func (c *resultCache[K, V]) store(key K, value V, now time.Time, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		c.entries = make(map[searchCacheKey]searchCacheEntry)
+		c.entries = make(map[K]cacheEntry[V])
 	}
 	if len(c.entries) >= searchCacheSize {
-		var oldest searchCacheKey
+		var oldest K
 		var oldestAt time.Time
 		for k, e := range c.entries {
 			if !now.Before(e.expires) {
@@ -84,11 +98,7 @@ func (c *searchCache) put(key searchCacheKey, items []provider.TrackSummary, now
 			delete(c.entries, oldest)
 		}
 	}
-	ttl := searchCacheTTL
-	if len(items) == 0 {
-		ttl = searchEmptyTTL
-	}
-	c.entries[key] = searchCacheEntry{items: items, at: now, expires: now.Add(ttl)}
+	c.entries[key] = cacheEntry[V]{value: value, at: now, expires: now.Add(ttl)}
 }
 
 func (a *App) activeSearchKey(key searchCacheKey) searchCacheKey {
@@ -113,7 +123,7 @@ func (a *App) searchTracks(ctx context.Context, providerName, keyword string) ([
 	items, err := a.searchProvider(ctx, active)
 	if active == key && errors.Is(err, provider.ErrAuthRequired) {
 		if dest := a.authFallback(key.provider); dest != "" {
-			return a.searchProvider(ctx, searchCacheKey{dest, key.keyword})
+			return a.searchProvider(ctx, searchCacheKey{provider: dest, keyword: key.keyword})
 		}
 	}
 	return items, err
@@ -125,12 +135,12 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 	}
 	// 共享的请求不随某一个调用方取消；插件调用本身受 [plugins] call_timeout 限制
 	shared := context.WithoutCancel(ctx)
-	result, err, _ := a.searches.group.Do(key.provider+"\x00"+key.keyword, func() (any, error) {
+	result, err, _ := a.searches.group.Do(key.provider+"\x00"+key.locale+"\x00"+key.keyword, func() (any, error) {
 		if items, ok := a.searches.get(key, time.Now()); ok {
 			return items, nil
 		}
 		version := a.loginVersion(key.provider)
-		items, _, err := a.providers.Search(shared, key.provider, key.keyword, searchFetchLimit, 0)
+		items, _, err := a.providers.SearchLocale(shared, key.provider, key.keyword, searchFetchLimit, 0, key.locale)
 		if err != nil {
 			if errors.Is(err, provider.ErrAuthRequired) {
 				a.setLoginStatus(a.workCtx, key.provider, false, version)

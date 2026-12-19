@@ -27,6 +27,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/tagging"
 )
 
 // startedAt 是进程启动时间，重载不重置。
@@ -84,7 +85,10 @@ type App struct {
 	cooldowns     map[cooldownKey]time.Time // 冷却截止时间
 	inflight      sync.WaitGroup            // 在途 handler，优雅退出时等待
 	downloads     downloadTracker           // 排队与进行中的下载任务
-	searches      searchCache               // 搜索结果缓存
+	releases      resultCache[releaseKey, *provider.Track]
+	covers        resultCache[string, *tagging.CoverSample]
+	matches       resultCache[matchKey, provider.Ref] // 跨平台录音映射
+	searches      searchCache                         // 搜索结果缓存
 	web           webState
 }
 

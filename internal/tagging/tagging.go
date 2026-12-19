@@ -65,52 +65,62 @@ const (
 // 并发解码共享一张最大封面的像素预算。
 var coverPixels = semaphore.NewWeighted(maxCoverPixels)
 
-// ResizeCover 缩放封面到 320x320（黑底填充），输出 *.resize.jpg
-func ResizeCover(ctx context.Context, filePath string) (string, error) {
+func readCover(ctx context.Context, filePath string, use func(image.Image)) error {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if info.Size() > MaxCoverBytes {
-		return "", fmt.Errorf("封面文件过大（超过 %d 字节）: %s", MaxCoverBytes, filePath)
+		return fmt.Errorf("封面文件过大（超过 %d 字节）: %s", MaxCoverBytes, filePath)
 	}
 	cfg, _, err := image.DecodeConfig(file)
 	if err != nil {
-		return "", fmt.Errorf("image decode error %s: %w", filePath, err)
+		return fmt.Errorf("image decode error %s: %w", filePath, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxCoverPixels/cfg.Height {
-		return "", fmt.Errorf("封面尺寸异常 %dx%d: %s", cfg.Width, cfg.Height, filePath)
+		return fmt.Errorf("封面尺寸异常 %dx%d: %s", cfg.Width, cfg.Height, filePath)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", err
+		return err
 	}
 	pixels := int64(cfg.Width * cfg.Height)
 	if err := coverPixels.Acquire(ctx, pixels); err != nil {
-		return "", err
+		return err
 	}
 	defer coverPixels.Release(pixels)
 	img, _, err := image.Decode(file)
 	if err != nil {
-		return "", fmt.Errorf("image decode error %s: %w", filePath, err)
+		return fmt.Errorf("image decode error %s: %w", filePath, err)
 	}
 
-	width := img.Bounds().Dx()
-	height := img.Bounds().Dy()
+	use(img)
+	return nil
+}
 
-	const side = 320
-	long := max(width, height)
-	w, h := max(1, width*side/long), max(1, height*side/long)
-	resized := resize.Resize(uint(w), uint(h), img, resize.Lanczos3)
-	thumb := image.NewRGBA(image.Rect(0, 0, side, side))
-	bounds := resized.Bounds()
-	dst := bounds.Sub(bounds.Min).Add(image.Pt((side-w)/2, (side-h)/2))
-	draw.Draw(thumb, dst, resized, bounds.Min, draw.Src)
+// ResizeCover 缩放封面到 320x320（黑底填充），输出 *.resize.jpg
+func ResizeCover(ctx context.Context, filePath string) (string, error) {
+	var thumb *image.RGBA
+	err := readCover(ctx, filePath, func(img image.Image) {
+		width := img.Bounds().Dx()
+		height := img.Bounds().Dy()
 
+		const side = 320
+		long := max(width, height)
+		w, h := max(1, width*side/long), max(1, height*side/long)
+		resized := resize.Resize(uint(w), uint(h), img, resize.Lanczos3)
+		thumb = image.NewRGBA(image.Rect(0, 0, side, side))
+		bounds := resized.Bounds()
+		dst := bounds.Sub(bounds.Min).Add(image.Pt((side-w)/2, (side-h)/2))
+		draw.Draw(thumb, dst, resized, bounds.Min, draw.Src)
+	})
+	if err != nil {
+		return "", err
+	}
 	outPath := filePath + ".resize.jpg"
 	out, err := os.Create(outPath)
 	if err != nil {

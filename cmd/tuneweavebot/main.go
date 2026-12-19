@@ -31,13 +31,14 @@ func main() {
 		BuildArch:   fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 	}
 
-	cfgPath := flag.String("c", "config.toml", "配置文件路径")
-	pluginDir := flag.String("plugins", "./plugins", "gen-config 读取插件 schema 的目录")
-	importFrom := flag.String("from", "", "import-db 要导入的源数据库（TuneweaveBot 或 Music163bot）")
-	pluginCfg := flag.String("config", "{}", "plugin-call 传给插件的配置（JSON，对应 [plugins.<name>] 段）")
-	blobPath := flag.String("blob", "", "plugin-call 随请求传给插件的二进制文件，如 recognizer.recognize 的音频")
-	flag.Usage = func() {
-		w := flag.CommandLine.Output()
+	flags := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	cfgPath := flags.String("c", "config.toml", "配置文件路径")
+	pluginDir := flags.String("plugins", "./plugins", "gen-config 读取插件 schema 的目录")
+	importFrom := flags.String("from", "", "import-db 要导入的源数据库（TuneweaveBot 或 Music163bot）")
+	pluginCfg := flags.String("config", "{}", "plugin-call 传给插件的配置（JSON，对应 [plugins.<name>] 段）")
+	blobPath := flags.String("blob", "", "plugin-call 随请求传给插件的二进制文件，如 recognizer.recognize 的音频")
+	flags.Usage = func() {
+		w := flags.Output()
 		fmt.Fprintf(w, "Usage:\n")
 		fmt.Fprintf(w, "  %s [-c config]			启动 bot\n", os.Args[0])
 		fmt.Fprintf(w, "  %s gen-config [-plugins path]	生成带注释的配置模板到 stdout\n", os.Args[0])
@@ -45,28 +46,28 @@ func main() {
 		fmt.Fprintf(w, "  %s plugin-call [-config json] [-blob file] <wasm> <action> [payload]\n", os.Args[0])
 		fmt.Fprintf(w, "						加载单个插件并调用一次 action，用于调试插件\n\n")
 		fmt.Fprintf(w, "Options:\n")
-		flag.PrintDefaults()
+		flags.PrintDefaults()
 		fmt.Fprintf(w, "\nExample:\n")
 		fmt.Fprintf(w, "  %s -c config.toml\n", os.Args[0])
 		fmt.Fprintf(w, "  %s gen-config -plugins ./plugins > config.toml\n", os.Args[0])
 		fmt.Fprintf(w, "  %s import-db -from ../Music163bot/cache.db\n", os.Args[0])
 		fmt.Fprintf(w, "  %s plugin-call dist/plugins/example.wasm.gz provider.resolve '{\"ref\":{\"id\":\"42\"}}'\n", os.Args[0])
 	}
-	flag.Parse()
+	_ = flags.Parse(os.Args[1:])
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	switch cmd := flag.Arg(0); cmd {
+	switch cmd := flags.Arg(0); cmd {
 	case "gen-config", "import-db", "plugin-call":
 		// flag 遇到子命令即停止解析，子命令后的参数需再解析一次
-		_ = flag.CommandLine.Parse(flag.Args()[1:]) // ExitOnError：解析失败时已退出
+		_ = flags.Parse(flags.Args()[1:]) // ExitOnError：解析失败时已退出
 		run := func() error { return genConfig(ctx, *pluginDir) }
 		switch cmd {
 		case "import-db":
 			run = func() error { return importDB(*cfgPath, *importFrom) }
 		case "plugin-call":
-			run = func() error { return pluginCall(ctx, flag.Args(), *pluginCfg, *blobPath) }
+			run = func() error { return pluginCall(ctx, flags.Args(), *pluginCfg, *blobPath) }
 		}
 		if err := run(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
