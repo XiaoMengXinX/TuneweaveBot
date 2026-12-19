@@ -463,3 +463,72 @@ func TestDownloadValidatesReplacement(t *testing.T) {
 		t.Fatalf("host replacement: %v", err)
 	}
 }
+
+func TestDownloadTruncatedAtBlockBoundary(t *testing.T) {
+	const block = 1 << 20
+	data := strings.Repeat("sample", block) + "tail"
+	var ranged atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"song"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Header.Get("Range") == "" {
+			_, _ = w.Write([]byte(data[:block]))
+			return
+		}
+		ranged.Store(true)
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil ||
+			start/block != end/block || r.Header.Get("If-Range") != `"song"` {
+			t.Errorf("invalid retry: %v", r.Header)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Del("Content-Length")
+		http.ServeContent(w, r, "audio", time.Time{}, strings.NewReader(data))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	err := New(dir, 5*time.Second, 1, true).DownloadMusic(t.Context(), Request{
+		URL: srv.URL, FileName: "song", MaxBytes: int64(len(data)),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "song")); err != nil || !ranged.Load() || string(got) != data {
+		t.Fatalf("incomplete song: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestDownloadShortChunkedBodyThenRangeRejected(t *testing.T) {
+	const data = "complete audio"
+	var streams atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.(http.Flusher).Flush()
+		if streams.Add(1) == 1 {
+			_, _ = w.Write([]byte(data[:3]))
+			return
+		}
+		_, _ = w.Write([]byte(data))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	err := New(dir, time.Second, 1, true).DownloadMusic(t.Context(), Request{URL: srv.URL, FileName: "song"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "song")); err != nil || string(got) != data {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

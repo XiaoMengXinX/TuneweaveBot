@@ -22,13 +22,15 @@ const partCount = 4
 var errRangeIgnored = errors.New("server ignored range request")
 
 type downloadTask struct {
-	client     http.Client
-	maxBytes   int64
-	get        *http.Request
-	file       *os.File
-	forceMulti bool
-	info       fileInfo
-	parts      []part
+	client        http.Client
+	maxBytes      int64
+	get           *http.Request
+	file          *os.File
+	forceMulti    bool
+	boundedRanges bool
+	rangeRejected bool
+	info          fileInfo
+	parts         []part
 }
 
 type fileInfo struct {
@@ -50,15 +52,17 @@ func (t *downloadTask) probe(ctx context.Context) fileInfo {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return fileInfo{}
 	}
+	validator := responseValidator(resp)
+	return fileInfo{
+		size: max(resp.ContentLength, 0), multi: resp.ContentLength >= partCount && (t.forceMulti || strings.EqualFold(resp.Header.Get("Accept-Ranges"), "bytes")), validator: validator}
+}
+
+func responseValidator(resp *http.Response) string {
 	validator := resp.Header.Get("ETag")
 	if !strings.HasPrefix(validator, `"`) {
 		validator = resp.Header.Get("Last-Modified")
 	}
-	return fileInfo{
-		size:      max(resp.ContentLength, 0),
-		multi:     resp.ContentLength >= partCount && (t.forceMulti || strings.EqualFold(resp.Header.Get("Accept-Ranges"), "bytes")),
-		validator: validator,
-	}
+	return validator
 }
 
 func (t *downloadTask) prepare(info fileInfo) error {
@@ -103,6 +107,11 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 		defer cancel()
 	}
 	info := t.probe(ctx)
+	if t.rangeRejected {
+		info.multi = false
+	} else if t.boundedRanges && info.size >= partCount && info.validator != "" {
+		info.multi = true
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -112,7 +121,12 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 	err := t.transfer(ctx, info, attempt, progress)
 	if err == errRangeIgnored {
 		// 服务端忽略 Range 或 If-Range 版本不符，分片全部退出后重新读取整个文件。
-		return t.transfer(ctx, fileInfo{}, attempt, progress)
+		t.rangeRejected = true
+		info.multi = false
+		err = t.transfer(ctx, info, attempt, progress)
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		t.boundedRanges = true
 	}
 	return err
 }
@@ -186,14 +200,29 @@ func (p *part) Write(data []byte) (int, error) {
 }
 
 func (t *downloadTask) fetchPart(ctx context.Context, p *part) error {
+	if p.end == 0 {
+		return t.fetchRange(ctx, p, 0, 0)
+	}
+	for start := p.start + p.written.Load(); start < p.end; {
+		end := p.end
+		if t.boundedRanges {
+			// 部分 CDN 会在 1 MiB 边界截断跨块请求，重试时让每次请求止于下一个边界。
+			const block = 1 << 20
+			end = min(end, start-start%block+block)
+		}
+		if err := t.fetchRange(ctx, p, start, end); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64) error {
 	req := t.get.Clone(ctx)
 	want := http.StatusOK
-	start := p.start + p.written.Load()
-	if p.end != 0 {
-		if start == p.end {
-			return nil
-		}
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, p.end-1))
+	if end != 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end-1))
 		if t.info.validator != "" {
 			req.Header.Set("If-Range", t.info.validator)
 		}
@@ -204,33 +233,37 @@ func (t *downloadTask) fetchPart(ctx context.Context, p *part) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if p.end != 0 && resp.StatusCode == http.StatusOK {
+	if end != 0 && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
 		return errRangeIgnored
 	}
 	if resp.StatusCode != want {
 		return fmt.Errorf("unexpected HTTP status: %s", resp.Status)
 	}
-	if p.end != 0 {
-		if value := resp.Header.Get("Content-Range"); value != fmt.Sprintf("bytes %d-%d/%d", start, p.end-1, t.info.size) {
+	if end != 0 {
+		if value := resp.Header.Get("Content-Range"); value != fmt.Sprintf("bytes %d-%d/%d", start, end-1, t.info.size) {
 			return fmt.Errorf("unexpected Content-Range: %s", value)
 		}
 	}
-	if p.end == 0 && t.maxBytes > 0 {
+	var body io.Reader = resp.Body
+	if end == 0 && t.maxBytes > 0 {
 		if resp.ContentLength > t.maxBytes {
 			return ErrTooLarge
 		}
-		n, err := io.Copy(p, io.LimitReader(resp.Body, t.maxBytes+1))
-		if n > t.maxBytes {
-			return ErrTooLarge
-		}
-		return err
+		body = io.LimitReader(body, t.maxBytes+1)
 	}
-	n, err := io.Copy(p, resp.Body)
+	n, err := io.Copy(p, body)
+	if end == 0 && t.maxBytes > 0 && n > t.maxBytes {
+		return ErrTooLarge
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("下载 %s 起点 %d，已收到 %d 字节: %w", req.URL.Hostname(), start, n, err)
 	}
-	if p.end != 0 && n != p.end-start {
-		return fmt.Errorf("incomplete block: expected %d bytes, got %d", p.end-start, n)
+	if end == 0 && t.info.size > 0 && n != t.info.size && t.info.validator != "" && responseValidator(resp) == t.info.validator {
+		return fmt.Errorf("下载长度异常，预期 %d 字节，收到 %d 字节: %w", t.info.size, n, io.ErrUnexpectedEOF)
+	}
+	if end != 0 && n != end-start {
+		p.written.Add(-n)
+		return fmt.Errorf("incomplete block: expected %d bytes, got %d: %w", end-start, n, io.ErrUnexpectedEOF)
 	}
 	return nil
 }
