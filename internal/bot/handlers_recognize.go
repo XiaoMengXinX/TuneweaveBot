@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -44,22 +45,9 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 		}
 	}
 
-	audio, err := a.readVoice(ctx, voice.Voice)
-	if err != nil {
-		a.log.Errorln(err)
-		setStatus(render.RecognizeReadFailed)
-		return
-	}
-	ref, noResult, err := a.recognize(ctx, audio)
+	ref, failure := a.recognizeVoice(ctx, voice.Voice)
 	if ref == nil {
-		if noResult && err == nil {
-			setStatus(render.RecognizeNoResult)
-		} else {
-			if err != nil {
-				a.log.Errorln(err)
-			}
-			setStatus(render.RecognizeFailed)
-		}
+		setStatus(failure)
 		return
 	}
 
@@ -81,36 +69,52 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 	}
 }
 
-// recognize 依次尝试已启用的 recognizer；全部无结果时返回 noResult。
-func (a *App) recognize(ctx context.Context, audio []byte) (*provider.Ref, bool, error) {
+// 语音读取和识曲共用下载额度，返回后 processMusic 才能再次申请。
+func (a *App) recognizeVoice(ctx context.Context, voice *models.Voice) (*provider.Ref, string) {
 	if len(a.recognizers) == 0 {
-		return nil, false, fmt.Errorf("未启用任何识曲 recognizer")
+		a.log.Errorln("未启用任何识曲 recognizer")
+		return nil, render.RecognizeFailed
 	}
-	noResult := false
+	if err := a.musicSem.Acquire(ctx, 1); err != nil {
+		return nil, render.RecognizeFailed
+	}
+	defer a.musicSem.Release(1)
+
+	audio, err := a.readVoice(ctx, voice)
+	if err != nil {
+		a.log.Errorln(err)
+		return nil, render.RecognizeReadFailed
+	}
 	var lastErr error
 	for _, r := range a.recognizers {
 		ref, err := r.Recognize(ctx, audio, "audio/ogg")
 		if err == nil {
-			return ref, false, nil
+			return ref, ""
 		}
-		if errors.Is(err, provider.ErrNoResult) {
-			noResult = true
-			continue
+		if !errors.Is(err, provider.ErrNoResult) {
+			lastErr = err
 		}
-		lastErr = err
 	}
-	return nil, noResult, lastErr
+	if lastErr != nil {
+		a.log.Errorln(lastErr)
+		return nil, render.RecognizeFailed
+	}
+	return nil, render.RecognizeNoResult
 }
 
 // maxVoiceBytes 限制识曲读取的语音大小，避免超大文件占满内存
 const maxVoiceBytes = 20 << 20
 
+var errVoiceTooLarge = fmt.Errorf("语音文件过大（超过 %d 字节）", maxVoiceBytes)
+
 func (a *App) readVoice(ctx context.Context, voice *models.Voice) ([]byte, error) {
+	if voice.FileSize > maxVoiceBytes {
+		return nil, errVoiceTooLarge
+	}
 	file, err := a.tg.GetFile(ctx, &tgb.GetFileParams{FileID: voice.FileID})
 	if err != nil {
-		return nil, err
+		return nil, a.voiceError(err)
 	}
-	// 识曲直接读取内存中的字节
 	source, cleanup, err := a.openVoice(ctx, file)
 	if err != nil {
 		return nil, err
@@ -118,45 +122,70 @@ func (a *App) readVoice(ctx context.Context, voice *models.Voice) ([]byte, error
 	defer cleanup()
 	data, err := io.ReadAll(io.LimitReader(source, maxVoiceBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, a.voiceError(err)
 	}
 	if len(data) > maxVoiceBytes {
-		return nil, fmt.Errorf("语音文件过大（超过 %d 字节）", maxVoiceBytes)
+		return nil, errVoiceTooLarge
 	}
 	return data, nil
 }
 
 func (a *App) openVoice(ctx context.Context, file *models.File) (io.Reader, func(), error) {
+	if file.FileSize > maxVoiceBytes {
+		return nil, nil, errVoiceTooLarge
+	}
 	if a.cfg.Bot.LocalMode {
 		if !filepath.IsAbs(file.FilePath) {
 			return nil, nil, fmt.Errorf("本地模式需要 Bot API 返回绝对文件路径，请确认服务已启用 --local")
 		}
 		localFile, err := os.Open(file.FilePath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("读取 Bot API 本地文件失败，请检查共享目录和读取权限: %w", err)
+			return nil, nil, fmt.Errorf("读取 Bot API 本地文件失败，请检查共享目录和读取权限: %w", a.voiceError(err))
 		}
 		info, err := localFile.Stat()
 		if err != nil {
 			_ = localFile.Close()
-			return nil, nil, err
+			return nil, nil, a.voiceError(err)
 		}
 		if !info.Mode().IsRegular() {
 			_ = localFile.Close()
 			return nil, nil, fmt.Errorf("Bot API 本地路径不是普通文件")
 		}
+		if info.Size() > maxVoiceBytes {
+			_ = localFile.Close()
+			return nil, nil, errVoiceTooLarge
+		}
 		return localFile, func() { _ = localFile.Close() }, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.tg.FileDownloadLink(file), nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, a.voiceError(err)
 	}
 	resp, err := a.http.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, a.voiceError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, nil, fmt.Errorf("下载语音失败: %s", resp.Status)
+		return nil, nil, fmt.Errorf("下载语音失败: HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxVoiceBytes {
+		_ = resp.Body.Close()
+		return nil, nil, errVoiceTooLarge
 	}
 	return resp.Body, func() { _ = resp.Body.Close() }, nil
+}
+
+func (a *App) voiceError(err error) error {
+	// 本地 Bot API 可能把 token 用作目录名。
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+		return fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	token := a.tg.Token()
+	err = redactToken(err, token)
+	// Bot API 返回的错误正文也可能包含下载地址。
+	if strings.Contains(err.Error(), token) {
+		return errors.New(strings.ReplaceAll(err.Error(), token, "***"))
+	}
+	return err
 }

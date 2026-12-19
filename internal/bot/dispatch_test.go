@@ -13,6 +13,7 @@ import (
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/auth"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
@@ -87,6 +88,7 @@ func newTestApp(tg *tgb.Bot) *App {
 	return &App{
 		cfg:          cfg,
 		workCtx:      context.Background(),
+		musicSem:     semaphore.NewWeighted(int64(cfg.Download.Concurrency)),
 		warnCancels:  map[string]context.CancelFunc{},
 		tg:           tg,
 		me:           &models.User{ID: 1, Username: "testbot"},

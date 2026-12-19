@@ -265,3 +265,16 @@ func TestFloodWait(t *testing.T) {
 		t.Errorf("sendMusic = %+v, %v，发送 %d 次", msg, err, sends)
 	}
 }
+
+func TestUploadResponseRedaction(t *testing.T) {
+	const token = "1:test"
+	err := decodeAPIResponse("sendAudio", token, []byte("<html>/bot1:test/sendAudio</html>"), nil)
+	if err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("invalid response: %v", err)
+	}
+	err = decodeAPIResponse("sendAudio", token, []byte(`{"error_code":429,"description":"/bot1:test/sendAudio","parameters":{"retry_after":30}}`), nil)
+	limit, ok := errors.AsType[*tgb.TooManyRequestsError](err)
+	if !ok || limit.RetryAfter != 30 || strings.Contains(err.Error(), token) {
+		t.Fatalf("rate limit: %v", err)
+	}
+}

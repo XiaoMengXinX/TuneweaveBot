@@ -9,18 +9,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
-
 	"golang.org/x/sync/semaphore"
+	"gorm.io/gorm/logger"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
-	"gorm.io/gorm/logger"
 )
 
 func openVoiceBytes(ctx context.Context, a *App, file *models.File) ([]byte, error) {
@@ -59,10 +59,10 @@ func TestDownloadVoiceLocalInvalidPath(t *testing.T) {
 	a := newTestApp(nil)
 	a.cfg.Bot.LocalMode = true
 	dir := t.TempDir()
-	for _, path := range []string{"", "voice.ogg", filepath.Join(dir, "missing.ogg"), dir} {
+	for _, path := range []string{"", "voice.ogg", filepath.Join(dir, a.cfg.Bot.Token, "missing.ogg"), dir} {
 		t.Run(path, func(t *testing.T) {
-			if _, err := openVoiceBytes(context.Background(), a, &models.File{FilePath: path}); err == nil {
-				t.Fatal("expected local file error")
+			if _, err := openVoiceBytes(t.Context(), a, &models.File{FilePath: path}); err == nil || strings.Contains(err.Error(), a.cfg.Bot.Token) {
+				t.Fatalf("expected redacted local file error, got %v", err)
 			}
 		})
 	}
@@ -102,11 +102,82 @@ func TestDownloadVoiceHTTP(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err := openVoiceBytes(ctx, a, file); !errors.Is(err, context.Canceled) {
-				t.Fatalf("expected canceled download, got %v", err)
+			if _, err := openVoiceBytes(ctx, a, file); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), tg.Token()) {
+				t.Fatalf("expected redacted cancellation, got %v", err)
+			}
+			if _, err := openVoiceBytes(t.Context(), a, &models.File{FilePath: "%zz"}); err == nil || strings.Contains(err.Error(), tg.Token()) {
+				t.Fatalf("expected redacted request error, got %v", err)
 			}
 		})
 	}
+}
+
+func TestVoiceSizeChecks(t *testing.T) {
+	tg, rec := newTestBot(t)
+	a := newTestApp(tg)
+	if _, err := a.readVoice(t.Context(), &models.Voice{FileSize: maxVoiceBytes + 1}); !errors.Is(err, errVoiceTooLarge) || rec.has("/getFile") {
+		t.Fatalf("oversized message voice: %v, requests: %v", err, rec.paths)
+	}
+	if _, err := openVoiceBytes(t.Context(), a, &models.File{FileSize: maxVoiceBytes + 1}); !errors.Is(err, errVoiceTooLarge) {
+		t.Fatalf("oversized getFile result: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "voice.ogg")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxVoiceBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.Bot.LocalMode = true
+	if _, _, err := a.openVoice(t.Context(), &models.File{FilePath: path}); !errors.Is(err, errVoiceTooLarge) {
+		t.Fatalf("oversized local file: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(maxVoiceBytes+1))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	tg, err := tgb.New("1:test", tgb.WithServerURL(srv.URL), tgb.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = newTestApp(tg)
+	a.http = srv.Client()
+	if _, err := openVoiceBytes(t.Context(), a, &models.File{FilePath: "voice.ogg"}); !errors.Is(err, errVoiceTooLarge) {
+		t.Fatalf("oversized Content-Length: %v", err)
+	}
+}
+
+func TestRecognizeVoiceDownloadSlot(t *testing.T) {
+	tg, rec := newTestBot(t)
+	a := newTestApp(tg)
+	a.http = http.DefaultClient
+	a.musicSem = semaphore.NewWeighted(1)
+	voice := &models.Voice{FileID: "voice"}
+	if _, failure := a.recognizeVoice(t.Context(), voice); failure != render.RecognizeFailed || rec.has("/getFile") {
+		t.Fatalf("disabled recognition: %q, requests: %v", failure, rec.paths)
+	}
+	checkSlot := func(stage string) {
+		if a.musicSem.TryAcquire(1) {
+			a.musicSem.Release(1)
+			t.Errorf("download slot free during %s", stage)
+		}
+	}
+	rec.onPath = checkSlot
+	a.recognizers = []provider.Recognizer{fakeRecognizer{fn: func(context.Context, []byte, string) (*provider.Ref, error) {
+		checkSlot("recognition")
+		return &provider.Ref{Provider: fakeProviderName, ID: "123"}, nil
+	}}}
+	ref, failure := a.recognizeVoice(t.Context(), voice)
+	if ref == nil || failure != "" || !rec.has("/file/") {
+		t.Fatalf("recognition: %v, %q, requests: %v", ref, failure, rec.paths)
+	}
+	if !a.musicSem.TryAcquire(1) {
+		t.Fatal("download slot still held after recognition")
+	}
+	a.musicSem.Release(1)
 }
 
 func TestProcessMusicCachedInfo(t *testing.T) {

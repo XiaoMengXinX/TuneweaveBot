@@ -132,7 +132,7 @@ func (a *App) uploadMultipart(ctx context.Context, method string, params any, fi
 	if err != nil {
 		return fmt.Errorf("error read response body for method %s, %w", method, err)
 	}
-	return decodeAPIResponse(method, respBody, dest)
+	return decodeAPIResponse(method, token, respBody, dest)
 }
 
 type progressReader struct {
@@ -152,7 +152,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 }
 
 // decodeAPIResponse 解析 Bot API 响应，错误与 go-telegram/bot 使用相同的错误类型。
-func decodeAPIResponse(method string, body []byte, dest any) error {
+func decodeAPIResponse(method, token string, body []byte, dest any) error {
 	var r struct {
 		OK          bool            `json:"ok"`
 		Result      json.RawMessage `json:"result"`
@@ -164,9 +164,10 @@ func decodeAPIResponse(method string, body []byte, dest any) error {
 		} `json:"parameters"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
-		return fmt.Errorf("error decode response body for method %s, %s, %w", method, body, err)
+		return fmt.Errorf("error decode response body for method %s: %w", method, err)
 	}
 	if !r.OK {
+		r.Description = strings.ReplaceAll(r.Description, token, "***")
 		switch r.ErrorCode {
 		case http.StatusBadRequest:
 			if r.Parameters.MigrateToChatID != 0 {

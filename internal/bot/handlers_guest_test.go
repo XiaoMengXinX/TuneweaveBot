@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,9 +58,12 @@ type guestTelegram struct {
 func newGuestTestBot(t *testing.T) (*tgb.Bot, *guestTelegram) {
 	t.Helper()
 	fake := &guestTelegram{}
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := filepath.Base(r.URL.Path)
+		mu.Lock()
 		fake.methods = append(fake.methods, method)
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/bot1:test/getFile":

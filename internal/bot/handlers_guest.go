@@ -107,20 +107,9 @@ func (a *App) cacheMusic(ctx context.Context, ref, display provider.Ref, track *
 }
 
 func (a *App) guestRecognize(ctx context.Context, voice *models.Voice) models.InlineQueryResult {
-	audio, err := a.readVoice(ctx, voice)
-	if err != nil {
-		a.log.Errorln(err)
-		return guestArticle("音乐识别", render.RecognizeReadFailed, nil)
-	}
-	ref, noResult, err := a.recognize(ctx, audio)
+	ref, failure := a.recognizeVoice(ctx, voice)
 	if ref == nil {
-		if noResult && err == nil {
-			return guestArticle("音乐识别", render.RecognizeNoResult, nil)
-		}
-		if err != nil {
-			a.log.Errorln(err)
-		}
-		return guestArticle("音乐识别", render.RecognizeFailed, nil)
+		return guestArticle("音乐识别", failure, nil)
 	}
 
 	text := render.RecognizeSuccess
