@@ -57,59 +57,93 @@ func (c *apiClient) requestData() utils.RequestData {
 }
 
 func (c *apiClient) SongDetail(musicID int) (types.SongsDetailData, error) {
-	return api.GetSongDetail(c.requestData(), []int{musicID})
+	detail, err := api.GetSongDetail(c.requestData(), []int{musicID})
+	if err == nil {
+		err = checkSongCode(api.SongDetailAPI, detail.Code)
+	}
+	return detail, err
 }
 
-func (c *apiClient) SongDetailAndURL(musicID int) (types.SongsDetailData, types.SongsURLData, error) {
-	var detail types.SongsDetailData
-	var urlData types.SongsURLData
-	b := api.NewBatch(
-		api.BatchAPI{
-			Key:  api.SongDetailAPI,
-			Json: api.CreateSongDetailReqJson([]int{musicID}),
-		},
-		api.BatchAPI{
-			Key:  api.SongUrlAPI,
-			Json: api.CreateSongURLJson(api.SongURLConfig{Ids: []int{musicID}, Level: c.level}),
-		},
-	)
-	if err := b.Do(c.requestData()).Error; err != nil {
-		return detail, urlData, err
-	}
-	_, result := b.Parse()
-	if err := json.Unmarshal([]byte(result[api.SongDetailAPI]), &detail); err != nil {
-		return detail, urlData, err
-	}
-	if err := json.Unmarshal([]byte(result[api.SongUrlAPI]), &urlData); err != nil {
-		return detail, urlData, err
-	}
-	return detail, urlData, nil
+type songBatch struct {
+	Code   int                    `json:"code"`
+	Detail *types.SongsDetailData `json:"/api/v3/song/detail"`
+	URL    *types.SongsURLData    `json:"/api/song/enhance/player/url/v1"`
+	Lyric  *types.SongLyricData   `json:"/api/song/lyric"`
 }
 
-func (c *apiClient) LyricAndDetail(musicID int) (types.SongLyricData, types.SongsDetailData, error) {
-	var lyric types.SongLyricData
-	var detail types.SongsDetailData
-	b := api.NewBatch(
-		api.BatchAPI{
-			Key:  api.SongLyricAPI,
-			Json: api.CreateSongLyricReqJson(musicID),
-		},
-		api.BatchAPI{
-			Key:  api.SongDetailAPI,
-			Json: api.CreateSongDetailReqJson([]int{musicID}),
-		},
-	)
+// 直接解码原始响应，避免 Batch.Parse 把子结果转成 map 再重新编码。
+func (c *apiClient) songBatch(id int, extra api.BatchAPI) (*songBatch, error) {
+	b := api.NewBatch(api.BatchAPI{
+		Key:  api.SongDetailAPI,
+		Json: api.CreateSongDetailReqJson([]int{id}),
+	}, extra)
 	if err := b.Do(c.requestData()).Error; err != nil {
-		return lyric, detail, err
+		return nil, err
 	}
-	_, result := b.Parse()
-	if err := json.Unmarshal([]byte(result[api.SongLyricAPI]), &lyric); err != nil {
-		return lyric, detail, err
+	var result songBatch
+	if err := json.Unmarshal([]byte(b.Result), &result); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal([]byte(result[api.SongDetailAPI]), &detail); err != nil {
-		return lyric, detail, err
+	if err := checkSongCode("batch", result.Code); err != nil {
+		return nil, err
 	}
-	return lyric, detail, nil
+	if result.Detail == nil {
+		return nil, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing song detail")
+	}
+	if err := checkSongCode(api.SongDetailAPI, result.Detail.Code); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (c *apiClient) SongDetailAndURL(id int) (types.SongsDetailData, types.SongsURLData, error) {
+	result, err := c.songBatch(id, api.BatchAPI{
+		Key:  api.SongUrlAPI,
+		Json: api.CreateSongURLJson(api.SongURLConfig{Ids: []int{id}, Level: c.level}),
+	})
+	if err != nil {
+		return types.SongsDetailData{}, types.SongsURLData{}, err
+	}
+	if result.URL == nil {
+		return types.SongsDetailData{}, types.SongsURLData{}, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing song URL response")
+	}
+	url := result.URL
+	err = checkSongCode(api.SongUrlAPI, url.Code)
+	if err == nil && len(url.Data) != 0 {
+		err = checkSongCode(api.SongUrlAPI, url.Data[0].Code)
+	}
+	return *result.Detail, *url, err
+}
+
+func (c *apiClient) LyricAndDetail(id int) (types.SongLyricData, types.SongsDetailData, error) {
+	result, err := c.songBatch(id, api.BatchAPI{
+		Key:  api.SongLyricAPI,
+		Json: api.CreateSongLyricReqJson(id),
+	})
+	if err != nil {
+		return types.SongLyricData{}, types.SongsDetailData{}, err
+	}
+	if result.Lyric == nil {
+		return types.SongLyricData{}, types.SongsDetailData{}, pluginsdk.Fail(pluginsdk.CodeInternal, "netease batch missing lyric response")
+	}
+	return *result.Lyric, *result.Detail, checkSongCode(api.SongLyricAPI, result.Lyric.Code)
+}
+
+func checkSongCode(endpoint string, code int) error {
+	if code == 0 || code == 200 {
+		return nil
+	}
+	if code == 301 {
+		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, "netease "+endpoint)
+	}
+	if code == 404 && (endpoint == api.SongDetailAPI || endpoint == api.SongLyricAPI) {
+		return pluginsdk.Fail(pluginsdk.CodeNotFound, "netease "+endpoint)
+	}
+	// 音源权限和下架信息交给 trackFromSong 处理，保留歌曲元数据。
+	if endpoint == api.SongUrlAPI && (code == 403 || code == 404 || code < 0) {
+		return nil
+	}
+	return apiFailure(endpoint, code)
 }
 
 type searchEndpoint func(utils.RequestData, api.SearchSongConfig) (items []pluginsdk.TrackSummary, total, code int, err error)
@@ -179,7 +213,7 @@ func (c *apiClient) SearchSongs(ctx *pluginsdk.Context, keyword string, limit, o
 		if code == 200 {
 			return items, total, nil
 		}
-		lastErr = fmt.Errorf("netease search error (code %d)", code)
+		lastErr = apiFailure("search", code)
 		if !isRateLimitCode(code) {
 			return nil, 0, lastErr
 		}
@@ -197,7 +231,7 @@ func (c *apiClient) SearchSongs(ctx *pluginsdk.Context, keyword string, limit, o
 			}
 		}
 	}
-	return nil, 0, pluginsdk.Fail(pluginsdk.CodeRateLimited, lastErr.Error())
+	return nil, 0, lastErr
 }
 
 func (c *apiClient) ProgramDetail(programID int) (types.ProgramDetailData, error) {

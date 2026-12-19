@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -27,7 +28,11 @@ func TestLoginStatus(t *testing.T) {
 		status, err := (authenticator{}).Status(nil)
 		var code string
 		if err != nil {
-			code = err.(*pluginsdk.Error).Code
+			pe, ok := errors.AsType[*pluginsdk.Error](err)
+			if !ok {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			code = pe.Code
 		}
 		if status.Authenticated != tc.loggedIn || code != tc.errCode {
 			t.Errorf("status for %s = %+v, %v", tc.body, status, err)

@@ -480,3 +480,39 @@ func TestCoverURL(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchErrors(t *testing.T) {
+	const detail = `"/api/v3/song/detail":{"code":200,"songs":[{"id":123,"name":"Song"}]}`
+	for _, tc := range []struct {
+		body string
+		code string
+	}{
+		{`{"code":301}`, pluginsdk.CodeAuthRequired},
+		{`{"code":405}`, pluginsdk.CodeRateLimited},
+		{`{"code":500}`, pluginsdk.CodeInternal},
+		{`{"code":200}`, pluginsdk.CodeInternal},
+		{`{"/api/v3/song/detail":{"code":500},"/api/song/enhance/player/url/v1":{"data":[]}}`, pluginsdk.CodeInternal},
+		{`{"/api/v3/song/detail":{"code":404}}`, pluginsdk.CodeNotFound},
+		{`{` + detail + `}`, pluginsdk.CodeInternal},
+		{`{` + detail + `,"/api/song/enhance/player/url/v1":{"code":406}}`, pluginsdk.CodeRateLimited},
+		{`{` + detail + `,"/api/song/enhance/player/url/v1":{"code":500}}`, pluginsdk.CodeInternal},
+		{`{` + detail + `,"/api/song/enhance/player/url/v1":{"data":[{"code":405}]}}`, pluginsdk.CodeRateLimited},
+	} {
+		setTestClient(t, func(*http.Request) (*http.Response, error) {
+			return jsonResponse(tc.body), nil
+		})
+		_, err := resolve(pluginsdk.Ref{ID: "123"})
+		var pe *pluginsdk.Error
+		if !errors.As(err, &pe) || pe.Code != tc.code {
+			t.Errorf("%s: got %v, want %s", tc.body, err, tc.code)
+		}
+	}
+	setTestClient(t, func(*http.Request) (*http.Response, error) {
+		return jsonResponse(`{` + detail + `,"/api/song/lyric":{"code":405}}`), nil
+	})
+	_, err := lyrics(pluginsdk.Ref{ID: "123"})
+	var pe *pluginsdk.Error
+	if !errors.As(err, &pe) || pe.Code != pluginsdk.CodeRateLimited {
+		t.Errorf("lyrics: got %v, want rate_limited", err)
+	}
+}
