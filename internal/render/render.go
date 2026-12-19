@@ -290,6 +290,11 @@ func truncateUTF16(s string, limit int) string {
 // DefaultProviderName 是 provider 未提供来源名称时的兜底展示名。
 const DefaultProviderName = "网易云音乐"
 
+func providerHashtag(displayName string) string {
+	name, _, _ := strings.Cut(displayName, " ")
+	return "#" + Escape(name)
+}
+
 func MusicCaption(name, artists, album, ext string, sizeMB, kbps float64, providerName, botName string) string {
 	if providerName == "" {
 		providerName = DefaultProviderName
@@ -300,8 +305,8 @@ func MusicCaption(name, artists, album, ext string, sizeMB, kbps float64, provid
 	name = clampUTF16(name, fieldLimit)
 	artists = clampUTF16(artists, fieldLimit)
 	album = clampUTF16(album, fieldLimit)
-	return fmt.Sprintf("%s\n#%s #%s %.2fMB %.2fkbps\nvia @%s",
-		SongInfo(name, artists, album), Escape(providerName), Escape(ext), sizeMB, kbps, Escape(botName))
+	return fmt.Sprintf("%s\n%s #%s %.2fMB %.2fkbps\nvia @%s",
+		SongInfo(name, artists, album), providerHashtag(providerName), Escape(ext), sizeMB, kbps, Escape(botName))
 }
 
 // clampUTF16 按 UTF-16 长度截断原文，超长时追加省略号。
@@ -414,8 +419,8 @@ func SearchItemProvider(n int, name, artists, providerName string) string {
 	if providerName == "" {
 		return SearchItem(n, name, artists)
 	}
-	return fmt.Sprintf("<code>%-3s</code> <code>%s - %s</code> <i>#%s</i>\n",
-		fmt.Sprintf("%d.", n), Escape(name), Escape(artists), Escape(providerName))
+	return fmt.Sprintf("<code>%-3s</code> <code>%s - %s</code> <i>%s</i>\n",
+		fmt.Sprintf("%d.", n), Escape(name), Escape(artists), providerHashtag(providerName))
 }
 
 // PluginLine 是 /status [插件] 段中的一行，build 为 commit 与构建时间，空时省略。

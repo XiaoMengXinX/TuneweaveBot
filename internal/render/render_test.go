@@ -52,7 +52,14 @@ func TestMusicWithoutAlbum(t *testing.T) {
 		t.Fatal(got)
 	}
 	got := MusicCaption("Song", "Artist", "", "m4a", 3.33, 129.5, "YouTube Music", "Bot")
-	if !strings.HasPrefix(got, "「Song」- Artist\n#") {
+	if !strings.HasPrefix(got, "「Song」- Artist\n#YouTube #m4a ") {
+		t.Fatal(got)
+	}
+}
+
+func TestSearchProviderHashtag(t *testing.T) {
+	got := SearchItemProvider(1, "Song", "Artist", "YouTube Music")
+	if !strings.Contains(got, "<i>#YouTube</i>") {
 		t.Fatal(got)
 	}
 }
