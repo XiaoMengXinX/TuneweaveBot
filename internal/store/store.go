@@ -52,8 +52,7 @@ type Store struct {
 
 func Open(path string, gormLogger logger.Interface) (*Store, error) {
 	db, err := gorm.Open(sqlite.Open(path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"), &gorm.Config{
-		Logger:      gormLogger,
-		PrepareStmt: true,
+		Logger: gormLogger,
 	})
 	if err != nil {
 		return nil, err
