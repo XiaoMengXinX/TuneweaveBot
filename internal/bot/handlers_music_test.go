@@ -216,7 +216,7 @@ func TestResolveAuthRequiredPausesDownloads(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := render.CookieExpiredAdminWarn(fakeProviderDisplay, fakeProviderName); !slices.Contains(sent, want) {
+	if want := render.CookieExpiredAdminWarn(fakeProviderDisplay, fakeProviderName, false); !slices.Contains(sent, want) {
 		t.Errorf("未通知管理员: %q", sent)
 	}
 	if want := render.CookieExpired(fakeProviderDisplay); len(edited) == 0 || edited[len(edited)-1] != want {

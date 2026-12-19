@@ -67,24 +67,24 @@ type App struct {
 	loginCancel   context.CancelCauseFunc
 	// loginSurfaces 记录当前会话的登录按钮消息，避免旧消息误取消新会话
 	loginSurfaces map[surfaceKey]bool
-	tokenMu       sync.Mutex                    // 保护 tokenWaiters
-	tokenWaiters  map[surfaceKey]chan string    // token 登录：提示消息 -> 接收用户回复的通道
-	cacheChat     atomic.Int64                  // 0 表示未设置缓存群
-	warnMu        sync.Mutex                    // 保护 warnCancels
-	warnCancels   map[string]context.CancelFunc // provider -> 告警循环取消函数
-	usernames     []string                      // bot 的全部有效用户名，主用户名在前
-	uploadClient  *http.Client                  // 流式上传音频用，超时同 [bot] upload_timeout
-	pollCtx       context.Context               // 停止轮询时同时结束交互式登录
-	reload        context.CancelCauseFunc       // 停止接收新消息并触发重载
-	workCtx       context.Context               // handler 使用的 context，重载时不取消，进程退出时取消
-	updateMu      sync.Mutex                    // 保护 updateOffers
-	updateOffers  map[string]updateOffer        // 插件更新按钮 token -> 待应用的更新
-	updating      atomic.Bool                   // 同时只进行一次插件更新
-	cooldownMu    sync.Mutex                    // 保护 cooldowns
-	cooldowns     map[cooldownKey]time.Time     // 冷却截止时间
-	inflight      sync.WaitGroup                // 在途 handler，优雅退出时等待
-	downloads     downloadTracker               // 排队与进行中的下载任务
-	searches      searchCache                   // 搜索结果缓存
+	tokenMu       sync.Mutex                 // 保护 tokenWaiters
+	tokenWaiters  map[surfaceKey]chan string // token 登录：提示消息 -> 接收用户回复的通道
+	cacheChat     atomic.Int64               // 0 表示未设置缓存群
+	warnMu        sync.Mutex                 // 保护登录检测、提醒和插件开关
+	loginWatches  map[string]*loginWatch
+	usernames     []string                  // bot 的全部有效用户名，主用户名在前
+	uploadClient  *http.Client              // 流式上传音频用，超时同 [bot] upload_timeout
+	pollCtx       context.Context           // 停止轮询时同时结束交互式登录
+	reload        context.CancelCauseFunc   // 停止接收新消息并触发重载
+	workCtx       context.Context           // handler 使用的 context，重载时不取消，进程退出时取消
+	updateMu      sync.Mutex                // 保护 updateOffers
+	updateOffers  map[string]updateOffer    // 插件更新按钮 token -> 待应用的更新
+	updating      atomic.Bool               // 同时只进行一次插件变更
+	cooldownMu    sync.Mutex                // 保护 cooldowns
+	cooldowns     map[cooldownKey]time.Time // 冷却截止时间
+	inflight      sync.WaitGroup            // 在途 handler，优雅退出时等待
+	downloads     downloadTracker           // 排队与进行中的下载任务
+	searches      searchCache               // 搜索结果缓存
 	web           webState
 }
 
@@ -133,7 +133,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		http:         &http.Client{Timeout: 60 * time.Second},
 		musicSem:     semaphore.NewWeighted(int64(cfg.Download.Concurrency)),
 		statusSem:    semaphore.NewWeighted(1),
-		warnCancels:  map[string]context.CancelFunc{},
+		loginWatches: map[string]*loginWatch{},
 		tokenWaiters: map[surfaceKey]chan string{},
 		uploadClient: &http.Client{Timeout: cfg.Bot.UploadTimeout.D()},
 		pollCtx:      pollCtx,
@@ -280,7 +280,9 @@ func (a *App) registerHandlers(tg *tgb.Bot) {
 
 	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, "music ", tgb.MatchTypePrefix, a.handleCallbackMusic)
 	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, "search ", tgb.MatchTypePrefix, a.handleCallbackSearch)
+	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, loginCallbackPrefix, tgb.MatchTypePrefix, a.handleCallbackLogin, a.adminOnly)
 	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, "cancellogin", tgb.MatchTypeExact, a.handleCallbackCancelLogin, a.adminOnly)
+	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, pluginCallbackPrefix, tgb.MatchTypePrefix, a.handleCallbackPlugin, a.adminOnly)
 	tg.RegisterHandler(tgb.HandlerTypeCallbackQueryData, updateCallbackPrefix, tgb.MatchTypePrefix, a.handleCallbackUpdate, a.adminOnly)
 	tg.RegisterHandlerMatchFunc(func(u *models.Update) bool { return u.InlineQuery != nil }, a.handleInline)
 	tg.RegisterHandlerMatchFunc(func(u *models.Update) bool { return u.GuestMessage != nil }, a.handleGuest)
@@ -361,22 +363,6 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 			ScratchDir:           filepath.Join(cacheDir, "plugin-scratch"),
 		},
 		Plugins: plugins,
-	}
-}
-
-// checkCredentials 启动时校验各 auth provider 的凭据；缺失或失效的 provider
-// 会被标记不可用并触发对管理员的重复告警。网络错误不视为失效。
-func (a *App) checkCredentials(ctx context.Context) {
-	for _, name := range a.auth.Names() {
-		authenticator, _ := a.auth.Get(name)
-		status, err := authenticator.Status(ctx)
-		if err != nil {
-			a.log.Warnf("无法验证 %s 登录状态: %v", name, err)
-			continue
-		}
-		if !status.Authenticated {
-			a.pauseDownloads(ctx, name)
-		}
 	}
 }
 

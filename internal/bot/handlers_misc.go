@@ -64,55 +64,6 @@ func (a *App) helpText() string {
 	return render.Help(sources, commands, a.me.Username)
 }
 
-// handlePlugin 无参数时列出插件状态，带插件名时显示其 manifest。
-func (a *App) handlePlugin(ctx context.Context, tg *tgb.Bot, update *models.Update) {
-	m := update.Message
-	if a.plugins == nil {
-		return
-	}
-	text := a.pluginStatusText()
-	if name := strings.TrimSpace(commandArguments(m)); name != "" {
-		text = render.PluginNotFound(name)
-		if p, ok := a.providers.Lookup(name); ok {
-			name = p.Name()
-		}
-		if manifest, ok := a.plugins.ManifestJSON(name); ok {
-			text = render.PluginManifest(a.pluginDisplayName(name), name, manifest)
-		}
-	}
-	if _, err := a.reply(ctx, m, text); err != nil {
-		a.log.Errorln(err)
-	}
-}
-
-func (a *App) pluginStatusText() string {
-	var items []render.PluginStatus
-	for _, info := range a.plugins.Info() {
-		status := render.PluginStatus{
-			Name:         info.Name,
-			DisplayName:  info.DisplayName,
-			Version:      info.Version,
-			Build:        plugin.BuildLabel(info.Commit, info.BuildTime),
-			Capabilities: info.Capabilities,
-			Instances:    info.Instances,
-			Default:      a.providers != nil && info.Name == a.providers.DefaultName(),
-			Updatable:    info.Updatable,
-			Path:         info.Path,
-		}
-		if _, ok := a.auth.Get(info.Name); ok {
-			status.Auth = "正常"
-			if !a.auth.Available(info.Name) {
-				status.Auth = "已失效，新歌下载暂停"
-				if a.auth.CanDownload(info.Name) {
-					status.Auth = "未登录，可匿名使用"
-				}
-			}
-		}
-		items = append(items, status)
-	}
-	return render.PluginStatusList(items)
-}
-
 func (a *App) handleStatus(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	m := update.Message
 	if err := a.statusSem.Acquire(ctx, 1); err != nil {
@@ -139,7 +90,7 @@ func (a *App) handleStatus(ctx context.Context, tg *tgb.Bot, update *models.Upda
 	if names := a.auth.Names(); len(names) > 0 {
 		text.WriteString("\n<b>[登录]</b>")
 		for _, name := range names {
-			text.WriteString("\n" + render.AuthLine(name, a.auth.Available(name)))
+			text.WriteString("\n" + render.Escape(a.providerDisplay(name)) + "：" + render.LoginStatus(a.auth.State(name)))
 		}
 	}
 	if _, err := a.reply(ctx, m, text.String()); err != nil {
@@ -147,8 +98,7 @@ func (a *App) handleStatus(ctx context.Context, tg *tgb.Bot, update *models.Upda
 	}
 }
 
-// memUsage 是进程的内存占用（字节）。Sys 是 Go 运行时向系统申请的内存，包括插件实例的
-// 线性内存，接近进程实际占用；Heap 是其中正在使用的堆内存。
+// Go 运行时的 Sys 统计不含插件通过 mmap 分配的线性内存。
 type memUsage struct {
 	Sys  uint64 `json:"sys"`
 	Heap uint64 `json:"heap"`

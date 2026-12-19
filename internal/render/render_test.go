@@ -160,13 +160,29 @@ func TestPluginManifest(t *testing.T) {
 }
 
 func TestPluginStatusList(t *testing.T) {
-	out := PluginStatusList([]PluginStatus{
+	items := []PluginStatus{
 		{Name: "netease", DisplayName: "网易云音乐", Version: "1.0.0", Build: "7f302d5 2026-11-02T21:50:19Z",
-			Capabilities: []string{"provider", "auth"}, Instances: 2, Default: true, Auth: "正常", Updatable: true, Path: "plugins/netease.wasm.gz"},
-		{Name: "example", DisplayName: "示例", Version: "0.1.0", Capabilities: []string{"provider"}, Instances: 1, Path: "plugins/example.wasm"},
-	})
-	for _, want := range []string{"网易云音乐</b> (<code>netease</code>) · 默认", "v1.0.0（7f302d5 2026-11-02T21:50:19Z）",
-		"常驻实例 2", "登录：正常", "自动更新：已启用", "v0.1.0（无构建信息）", "自动更新：未声明更新地址", "/plugin 插件名"} {
+			Capabilities: []string{"provider", "auth"}, Instances: 2, Enabled: true, MemoryBytes: 12 << 20, Default: true, Auth: "ok", Updatable: true, Path: "plugins/netease.wasm.gz"},
+		{Name: "example", DisplayName: "示例", Version: "0.1.0", Capabilities: []string{"provider"}, Instances: 1, Enabled: true, MemoryBytes: 3 << 20, Path: "plugins/example.wasm"},
+		{Name: "spare", DisplayName: "spare", Path: "plugins/spare.wasm"},
+	}
+	out := PluginStatusList(items)
+	if strings.Contains(out, "已登录") {
+		t.Fatal("unexpected login badge")
+	}
+	for _, state := range []string{"guest", "unknown"} {
+		if !strings.Contains(PluginStatusList([]PluginStatus{{Enabled: true, Auth: state}}), LoginStatus(state)) {
+			t.Fatalf("missing %s", state)
+		}
+	}
+	for _, want := range []string{"默认  12.0 MB", "3.0 MB", "已停用", "WASM线性内存合计 15.0 MB", "/plugin 插件名"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("列表缺少 %q:\n%s", want, out)
+		}
+	}
+	out = PluginDetails(items[0]) + PluginDetails(items[1]) + PluginDetails(items[2])
+	for _, want := range []string{"网易云音乐</b> (<code>netease</code>)（默认）", "v1.0.0（7f302d5 2026-11-02T21:50:19Z）",
+		"常驻池容量 2", "登录：已登录", "自动更新：已启用", "v0.1.0（无构建信息）", "自动更新：未声明更新地址", "WASM线性内存：12.0 MB", "plugins/spare.wasm"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("状态缺少 %q:\n%s", want, out)
 		}
@@ -183,8 +199,8 @@ func TestStatusLines(t *testing.T) {
 	if got := PluginLine("示例", "example", "0.1.0", ""); got != "示例 (example) v0.1.0" {
 		t.Errorf("无构建信息时不应显示括号: %q", got)
 	}
-	if got := AuthLine("example", true); got != "example: 正常" {
-		t.Errorf("AuthLine = %q", got)
+	if got := LoginStatus("ok"); got != "已登录" {
+		t.Errorf("LoginStatus = %q", got)
 	}
 }
 
@@ -223,7 +239,7 @@ func TestRuntimeInfo(t *testing.T) {
 	if got := Bytes(90 << 20); got != "90.0 MB" {
 		t.Errorf("Bytes(90MB) = %q", got)
 	}
-	if got := RuntimeInfo(time.Hour, 90<<20, 30<<20); got != "<b>[运行状态]</b>\n运行时长: 1小时\n内存占用: 90.0 MB（堆 30.0 MB）" {
+	if got := RuntimeInfo(time.Hour, 90<<20, 30<<20); got != "<b>[运行状态]</b>\n运行时长: 1小时\nGo运行时内存: 90.0 MB（堆 30.0 MB）" {
 		t.Errorf("RuntimeInfo = %q", got)
 	}
 }

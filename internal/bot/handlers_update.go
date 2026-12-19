@@ -159,7 +159,7 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 		}
 	}
 
-	if !a.updating.CompareAndSwap(false, true) {
+	if !a.beginPluginChange() {
 		a.answerCallback(ctx, query.ID, render.UpdateBusy)
 		return
 	}

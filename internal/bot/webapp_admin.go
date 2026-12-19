@@ -27,24 +27,15 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
 
-func (a *App) providerAuth(name string) string {
-	if _, ok := a.auth.Get(name); ok && a.auth.Available(name) {
-		return "ok"
-	}
-	if !a.auth.CanDownload(name) {
-		return "expired"
-	}
-	return "none"
-}
-
 func (a *App) apiStatus(r *http.Request, user webapp.User) (any, error) {
 	type providerStatus struct {
 		providerDTO
-		Auth string `json:"auth"` // ok | expired | none（无需登录）
+		Auth       string `json:"auth"`
+		AuthNotify bool   `json:"auth_notify"`
 	}
 	providers := []providerStatus{}
 	for _, p := range a.providerDTOs() {
-		providers = append(providers, providerStatus{providerDTO: p, Auth: a.providerAuth(p.Name)})
+		providers = append(providers, providerStatus{providerDTO: p, Auth: a.auth.State(p.Name), AuthNotify: !a.pluginSettings(a.pluginSection(p.Name)).MuteAuthNotify})
 	}
 	total, size, err := a.cacheTotals()
 	if err != nil {
@@ -307,11 +298,14 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 		Build        string   `json:"build"`
 		Capabilities []string `json:"capabilities"`
 		Instances    int      `json:"instances"`
+		MemoryBytes  int64    `json:"memory_bytes"`
 		Default      bool     `json:"default"`
 		Enabled      bool     `json:"enabled"`
 		Updatable    bool     `json:"updatable"`
 		Path         string   `json:"path"`
 		Auth         string   `json:"auth"`
+		AuthCheck    bool     `json:"auth_check"`
+		AuthNotify   bool     `json:"auth_notify"`
 	}
 	type rollbackDTO struct {
 		Name        string `json:"name"`
@@ -319,21 +313,22 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 		Version     string `json:"version"`
 		Error       string `json:"error"`
 	}
-	infos := a.plugins.Info()
+	infos := a.plugins.Installed()
 	plugins := make([]pluginDTO, 0, len(infos))
 	for _, info := range infos {
 		dto := pluginDTO{
 			Name: info.Name, DisplayName: info.DisplayName, Version: info.Version,
 			Build:        plugin.BuildLabel(info.Commit, info.BuildTime),
 			Capabilities: nonNil(info.Capabilities), Instances: info.Instances,
-			Default: info.Name == a.providers.DefaultName(), Enabled: true,
-			Updatable: info.Updatable, Path: info.Path, Auth: a.providerAuth(info.Name),
+			MemoryBytes: info.MemoryBytes, Default: info.Default, Enabled: info.Enabled,
+			Updatable: info.Updatable, Path: info.Path, Auth: a.auth.State(info.Name),
+		}
+		if info.Enabled && dto.Auth != "none" {
+			settings := a.pluginSettings(a.pluginSection(info.Name))
+			dto.AuthCheck = !settings.SkipAuthCheck
+			dto.AuthNotify = !settings.MuteAuthNotify
 		}
 		plugins = append(plugins, dto)
-	}
-	// 停用的插件没有加载，只知道文件名
-	for _, f := range a.plugins.Disabled() {
-		plugins = append(plugins, pluginDTO{Name: f.Name, DisplayName: f.Name, Capabilities: []string{}, Path: f.Path, Auth: "none"})
 	}
 	rollbacks := []rollbackDTO{}
 	for _, rb := range a.plugins.Rollbacks() {
@@ -393,7 +388,7 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 	if len(req.Names) == 0 {
 		return nil, badRequest(msgNoPluginSelected)
 	}
-	if !a.updating.CompareAndSwap(false, true) {
+	if !a.beginPluginChange() {
 		return nil, conflict(msgUpdateBusy)
 	}
 	defer a.updating.Store(false)
@@ -419,16 +414,16 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 
 // pluginChange 串行执行一次插件变更（与更新互斥），成功后重载使其生效。
 // 变更失败的原因直接展示给管理员。
-func (a *App) pluginChange(change func() error) (any, error) {
-	if !a.updating.CompareAndSwap(false, true) {
-		return nil, conflict(msgUpdateBusy)
+func (a *App) pluginChange(change func() error) error {
+	if !a.beginPluginChange() {
+		return conflict(msgUpdateBusy)
 	}
 	defer a.updating.Store(false)
 	if err := change(); err != nil {
-		return nil, &apiError{http.StatusUnprocessableEntity, webText{err.Error(), err.Error()}}
+		return &apiError{http.StatusUnprocessableEntity, webText{err.Error(), err.Error()}}
 	}
 	a.requestReload()
-	return nil, nil
+	return nil
 }
 
 func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
@@ -438,7 +433,7 @@ func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
 	if err := decodeBody(r, &req); err != nil {
 		return nil, err
 	}
-	return a.pluginChange(func() error {
+	return nil, a.pluginChange(func() error {
 		// 用 workCtx：安装不因页面关闭或网络抖动而中断
 		ctx, cancel := context.WithTimeout(a.workCtx, updateApplyTimeout)
 		defer cancel()
@@ -451,35 +446,36 @@ func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
 	})
 }
 
-func (a *App) apiPluginSetEnabled(r *http.Request, user webapp.User) (any, error) {
+func (a *App) apiPluginSetAuth(r *http.Request, user webapp.User) (any, error) {
 	var req struct {
-		Enabled bool `json:"enabled"`
+		Key     string `json:"key"`
+		Enabled *bool  `json:"enabled"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		return nil, err
 	}
-	name := r.PathValue("name")
-	return a.pluginChange(func() error {
-		if req.Enabled {
-			if err := a.plugins.CheckEnable(r.Context(), name); err != nil {
-				return err
-			}
-		} else if err := a.plugins.CheckDisable(name); err != nil {
-			return err
-		}
-		// CheckEnable 与 CheckDisable 已确认插件存在
-		section, _ := a.plugins.ConfigSection(name)
-		if err := config.SetPluginEnabled(a.cfgPath, section, req.Enabled); err != nil {
-			return err
-		}
-		a.log.Printf("管理员 %d 从面板设置插件 %s enabled = %t", user.ID, name, req.Enabled)
-		return nil
-	})
+	if req.Enabled == nil {
+		return nil, badRequest(msgBadRequest)
+	}
+	return nil, a.setPluginAuth(r.PathValue("name"), req.Key, *req.Enabled, user.ID)
+}
+
+func (a *App) apiPluginSetEnabled(r *http.Request, user webapp.User) (any, error) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	if req.Enabled == nil {
+		return nil, badRequest(msgBadRequest)
+	}
+	return nil, a.setPluginEnabled(r.Context(), r.PathValue("name"), *req.Enabled, user.ID)
 }
 
 func (a *App) apiPluginUninstall(r *http.Request, user webapp.User) (any, error) {
 	name := r.PathValue("name")
-	return a.pluginChange(func() error {
+	return nil, a.pluginChange(func() error {
 		if err := a.plugins.Uninstall(name); err != nil {
 			return err
 		}
@@ -540,6 +536,7 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 		}
 	}
 
+	hasAuth := map[string]bool{}
 	declared := map[string]map[string]bool{} // 插件 -> 配置项 -> 是否凭据
 	for _, schema := range a.plugins.ConfigSchemas() {
 		fields := map[string]bool{}
@@ -547,11 +544,19 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 			fields[f.Key] = f.Secret
 		}
 		declared[schema.Name] = fields
+		hasAuth[schema.Name] = schema.HasAuth
 	}
 	names := make([]string, 0, len(cfg.Plugins.Config))
 	for name := range cfg.Plugins.Config {
 		names = append(names, name)
 	}
+	a.warnMu.Lock()
+	for name := range cfg.Plugins.Settings {
+		if _, configured := cfg.Plugins.Config[name]; !configured {
+			names = append(names, name)
+		}
+	}
+	a.warnMu.Unlock()
 	sort.Strings(names)
 	for _, name := range names {
 		section := configSection{Name: "plugins." + name, Items: []configItem{}}
@@ -566,8 +571,11 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 			secret, known := declared[name][key]
 			section.Items = append(section.Items, newConfigItem(key, values[key], secret || !known))
 		}
-		host := cfg.Plugins.Settings[name]
+		host := a.pluginSettings(name)
 		section.Items = append(section.Items, newConfigItem("enabled", !host.Disabled, false))
+		if hasAuth[name] || host.SkipAuthCheck || host.MuteAuthNotify {
+			section.Items = append(section.Items, newConfigItem("auth_check", !host.SkipAuthCheck, false), newConfigItem("auth_notify", !host.MuteAuthNotify, false))
+		}
 		if host.Instances > 0 {
 			section.Items = append(section.Items, newConfigItem("instances", host.Instances, false))
 		}

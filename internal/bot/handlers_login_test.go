@@ -4,16 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	tgb "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"github.com/skip2/go-qrcode"
+
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/auth"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
 
@@ -106,6 +113,138 @@ func TestReloadCancelsWebLoginBegin(t *testing.T) {
 			a.loginMu.Unlock()
 		default:
 			t.Fatal("reload left login initialization running")
+		}
+	})
+}
+
+func TestLoginSmallPNG(t *testing.T) {
+	small, err := qrcode.Encode("https://example.org/login", qrcode.High, 111)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := loginPNG(qrPNGPrefix + base64.StdEncoding.EncodeToString(small))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil || img.Bounds().Dx() != 512 || img.Bounds().Dy() != 512 {
+		t.Fatalf("expected 512px QR image, err=%v", err)
+	}
+	var black, white bool
+	for y := range 512 {
+		for x := range 512 {
+			r, _, _, _ := img.At(x, y).RGBA()
+			switch r {
+			case 0:
+				black = true
+			case 65535:
+				white = true
+			default:
+				t.Fatal("blurred QR image")
+			}
+		}
+	}
+	if !black || !white {
+		t.Fatal("blank QR image")
+	}
+}
+
+type loginProbe struct {
+	fakeAuthenticator
+	modes []string
+}
+
+func (p *loginProbe) Begin(_ context.Context, mode string) (*provider.AuthChallenge, error) {
+	p.modes = append(p.modes, mode)
+	return nil, provider.ErrUnsupported
+}
+
+func TestLoginSelection(t *testing.T) {
+	var menu models.InlineKeyboardMarkup
+	var edited string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sendMessage") && r.FormValue("reply_markup") != "":
+			if err := json.Unmarshal([]byte(r.FormValue("reply_markup")), &menu); err != nil {
+				t.Error(err)
+			}
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			edited = r.FormValue("text")
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":10}}`))
+	}))
+	defer srv.Close()
+	tg, err := tgb.New("1:test", tgb.WithServerURL(srv.URL), tgb.WithSkipGetMe(), tgb.WithNotAsyncHandlers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(tg)
+	ne := &loginProbe{fakeAuthenticator: fakeAuthenticator{name: fakeProviderName}}
+	qq := &loginProbe{fakeAuthenticator: fakeAuthenticator{name: "qqmusic"}}
+	a.auth = auth.New(ne, qq)
+	a.registerHandlers(tg)
+	chat := models.Chat{ID: 42, Type: models.ChatTypePrivate}
+	command := func(text string) {
+		tg.ProcessUpdate(t.Context(), &models.Update{Message: &models.Message{
+			ID: 1, Text: text, Chat: chat, From: &models.User{ID: 42},
+			Entities: []models.MessageEntity{{Type: models.MessageEntityTypeBotCommand, Length: len("/login")}},
+		}})
+	}
+	press := func(data string, user int64) {
+		tg.ProcessUpdate(t.Context(), &models.Update{CallbackQuery: &models.CallbackQuery{
+			ID: "q", From: models.User{ID: user}, Data: data,
+			Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: 10, Chat: chat}},
+		}})
+	}
+	command("/login")
+	rows := menu.InlineKeyboard
+	if len(rows) != 2 || len(rows[0]) != 2 || rows[0][0].Text != fakeProviderDisplay || len(rows[1]) != 1 {
+		t.Fatalf("unexpected platform menu: %+v", rows)
+	}
+	press(rows[0][1].CallbackData, 7)
+	press(rows[1][0].CallbackData, 42)
+	if len(ne.modes)+len(qq.modes) != 0 || edited != render.LoginCancelled {
+		t.Fatal("login should require an admin to select a platform")
+	}
+	command("/login")
+	press(menu.InlineKeyboard[0][1].CallbackData, 42)
+	command("/login token")
+	press(menu.InlineKeyboard[0][1].CallbackData, 42)
+	command("/login ne token")
+	if !slices.Equal(qq.modes, []string{"", "token"}) || !slices.Equal(ne.modes, []string{"token"}) {
+		t.Fatalf("unexpected login calls: qq=%q, ne=%q", qq.modes, ne.modes)
+	}
+	a.auth = auth.New(ne)
+	press(rows[0][1].CallbackData, 42)
+	if len(qq.modes) != 2 || len(ne.modes) != 1 {
+		t.Fatal("stale platform selection started a login")
+	}
+}
+
+type failedConfirmation struct {
+	fakeAuthenticator
+	polls int
+}
+
+func (p *failedConfirmation) Poll(context.Context, string) (*provider.AuthState, error) {
+	p.polls++
+	if p.polls == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return nil, provider.ErrAuthRequired
+}
+
+func TestLoginConfirmationStopsPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestApp(nil)
+		p := &failedConfirmation{}
+		var result loginEvent
+		a.pollQRLogin(t.Context(), p, "test", time.Now().Add(time.Minute), func(e loginEvent) { result = e })
+		if p.polls != 2 || result.state != loginFailed {
+			t.Fatalf("polls=%d, state=%q", p.polls, result.state)
 		}
 	})
 }

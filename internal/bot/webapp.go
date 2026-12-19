@@ -123,6 +123,7 @@ func (a *App) webHandler() http.Handler {
 	mux.Handle("POST /api/admin/plugins/check", a.api(true, updateCheckTimeout, a.apiPluginCheck))
 	mux.Handle("POST /api/admin/plugins/update", a.api(true, updateApplyTimeout, a.apiPluginUpdate))
 	mux.Handle("POST /api/admin/plugins/install", a.api(true, updateApplyTimeout, a.apiPluginInstall))
+	admin("POST /api/admin/plugins/{name}/auth", a.apiPluginSetAuth)
 	admin("POST /api/admin/plugins/{name}/enabled", a.apiPluginSetEnabled)
 	admin("DELETE /api/admin/plugins/{name}", a.apiPluginUninstall)
 	admin("GET /api/admin/config", a.apiConfig)

@@ -403,7 +403,7 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *d
 		return songInfo, &musicFailure{text: text, cause: err}
 	}
 	fileFailure := func(reason string, err error) (store.SongInfo, error) {
-		return fail(downloadFailureText(songInfo, reason), err)
+		return fail(downloadFailureText(songInfo, reason), fmt.Errorf("%s %s %s: %w", ref.Provider, ref.ID, reason, err))
 	}
 	if err := status(render.FetchInfo); err != nil {
 		return songInfo, err
@@ -423,13 +423,11 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *d
 			a.log.Errorln(err)
 		}
 	})
-	var track *provider.Track
-	var err error
-	if a.auth.CanDownload(ref.Provider) {
-		track, err = a.providers.Resolve(resolveCtx, ref)
-	} else {
-		err = provider.ErrAuthRequired
+	if !a.auth.CanDownload(ref.Provider) {
+		return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), provider.ErrAuthRequired)
 	}
+	version := a.loginVersion(ref.Provider)
+	track, err := a.providers.Resolve(resolveCtx, ref)
 	if err != nil {
 		if track != nil {
 			a.fillSongInfo(&songInfo, track, ref, task.origin)
@@ -441,7 +439,7 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *d
 			return fail(render.PlatformLimited, err)
 		}
 		if errors.Is(err, provider.ErrAuthRequired) {
-			a.pauseDownloads(a.workCtx, ref.Provider)
+			a.setLoginStatus(a.workCtx, ref.Provider, false, version)
 			return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), err)
 		}
 		var noAudio *provider.NoAudioError

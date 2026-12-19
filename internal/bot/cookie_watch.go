@@ -17,6 +17,42 @@ const (
 	cookieWarnInterval  = 2 * time.Hour
 )
 
+type loginWatch struct {
+	version uint64 // 登录或检测设置变化后，丢弃旧的检查结果
+	cancel  context.CancelFunc
+}
+
+func (a *App) pluginSection(name string) string {
+	if a.plugins != nil {
+		if section, ok := a.plugins.ConfigSection(name); ok {
+			return section
+		}
+	}
+	return name
+}
+
+func (a *App) pluginSettings(section string) config.PluginSettings {
+	a.warnMu.Lock()
+	defer a.warnMu.Unlock()
+	return a.cfg.Plugins.Settings[section]
+}
+
+// 调用方持有 warnMu。
+func (a *App) loginWatch(name string) *loginWatch {
+	w := a.loginWatches[name]
+	if w == nil {
+		w = &loginWatch{version: 1}
+		a.loginWatches[name] = w
+	}
+	return w
+}
+
+func (a *App) loginVersion(name string) uint64 {
+	a.warnMu.Lock()
+	defer a.warnMu.Unlock()
+	return a.loginWatch(name).version
+}
+
 func (a *App) watchCookie(ctx context.Context) {
 	ticker := time.NewTicker(cookieCheckInterval)
 	defer ticker.Stop()
@@ -25,69 +61,91 @@ func (a *App) watchCookie(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for _, name := range a.auth.Names() {
-				auth, _ := a.auth.Get(name)
-				status, err := auth.Status(ctx)
-				if err != nil {
-					// 网络错误不视为凭据失效
-					a.log.Warnf("检查 %s 登录状态失败，跳过本轮: %v", name, err)
-					continue
-				}
-				if status.Authenticated {
-					a.resumeDownloads(ctx, name)
-				} else {
-					a.pauseDownloads(ctx, name)
-				}
-			}
+			a.checkCredentials(ctx)
 		}
 	}
 }
 
-func (a *App) pauseDownloads(ctx context.Context, providerName string) {
-	if !a.auth.SetAvailable(providerName, false) || a.auth.CanDownload(providerName) {
+func (a *App) checkCredentials(ctx context.Context) {
+	for _, name := range a.auth.Names() {
+		a.checkCredential(ctx, name)
+	}
+}
+
+func (a *App) checkCredential(ctx context.Context, name string) {
+	a.warnMu.Lock()
+	if a.cfg.Plugins.Settings[a.pluginSection(name)].SkipAuthCheck {
+		a.warnMu.Unlock()
 		return
 	}
-	a.log.Warnf("%s 凭据已失效，暂停新歌下载", providerName)
-	a.notifyAdmins(ctx, render.CookieExpiredAdminWarn(a.providerDisplay(providerName), providerName), nil)
-
-	warnCtx, cancel := context.WithCancel(context.Background())
-	a.warnMu.Lock()
-	if old := a.warnCancels[providerName]; old != nil {
-		old()
-	}
-	a.warnCancels[providerName] = cancel
+	w := a.loginWatch(name)
+	w.version++
+	version := w.version
 	a.warnMu.Unlock()
+
+	auth, _ := a.auth.Get(name)
+	status, err := auth.Status(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		a.log.Warnf("检查 %s 登录状态失败，保留上次结果: %v", name, err)
+		return
+	}
+	a.setLoginStatus(ctx, name, status.Authenticated, version)
+}
+
+func (a *App) setLoginStatus(ctx context.Context, name string, loggedIn bool, version uint64) {
+	a.warnMu.Lock()
+	w := a.loginWatch(name)
+	if version != 0 && version != w.version {
+		a.warnMu.Unlock()
+		return
+	}
+	w.version++
+	changed := a.auth.SetAvailable(name, loggedIn)
+	notice := a.loginNotice(name, w)
+	a.warnMu.Unlock()
+	if changed {
+		a.log.Printf("%s 登录状态：%s", name, render.LoginStatus(a.auth.State(name)))
+	}
+	if notice != "" {
+		a.notifyAdmins(ctx, notice, nil)
+	}
+}
+
+// 调用方持有 warnMu。提醒与能否匿名下载相互独立，每个平台最多一个提醒循环。
+func (a *App) loginNotice(name string, w *loginWatch) string {
+	muted := a.cfg.Plugins.Settings[a.pluginSection(name)].MuteAuthNotify
+	if muted || a.auth.Available(name) {
+		if w.cancel != nil {
+			w.cancel()
+			w.cancel = nil
+			if !muted {
+				return render.CookieResumedAdmin(a.providerDisplay(name))
+			}
+		}
+		return ""
+	}
+	if w.cancel != nil {
+		return ""
+	}
+	text := render.CookieExpiredAdminWarn(a.providerDisplay(name), name, a.auth.CanDownload(name))
+	ctx, cancel := context.WithCancel(a.pollCtx)
+	w.cancel = cancel
 	go func() {
 		ticker := time.NewTicker(cookieWarnInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-warnCtx.Done():
-				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !a.auth.Available(providerName) {
-					a.notifyAdmins(ctx, render.CookieExpiredAdminWarn(a.providerDisplay(providerName), providerName), nil)
-				}
+				a.notifyAdmins(ctx, text, nil)
 			}
 		}
 	}()
-}
-
-func (a *App) resumeDownloads(ctx context.Context, providerName string) {
-	a.warnMu.Lock()
-	warnCancel := a.warnCancels[providerName]
-	delete(a.warnCancels, providerName)
-	a.warnMu.Unlock()
-	if warnCancel != nil {
-		warnCancel()
-	}
-	resumed := a.auth.SetAvailable(providerName, true)
-	if warnCancel != nil && resumed {
-		a.log.Printf("%s 凭据已生效，恢复新歌下载", providerName)
-		a.notifyAdmins(ctx, render.CookieResumedAdmin(a.providerDisplay(providerName)), nil)
-	}
+	return text
 }
 
 // finishLogin 应用登录凭据。note 是配置写回失败等附加提示，err 非空表示登录未真正生效。
@@ -102,7 +160,7 @@ func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, stat
 			note = "\n配置文件写入失败: " + err.Error() + "\n本次登录已生效，重启后将失效"
 		}
 	}
-	a.resumeDownloads(context.Background(), auth.Name())
+	a.setLoginStatus(a.pollCtx, auth.Name(), true, 0)
 	a.log.Printf("%s 登录成功: %s", auth.Name(), state.Nickname)
 	return note, nil
 }

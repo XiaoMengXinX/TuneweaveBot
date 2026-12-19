@@ -24,7 +24,6 @@ func New(auths ...provider.Authenticator) *Manager {
 	for _, a := range auths {
 		name := a.Name()
 		m.auths[name] = a
-		m.available[name] = true
 		m.order = append(m.order, name)
 	}
 	return m
@@ -43,22 +42,35 @@ func (m *Manager) Names() []string {
 	return append([]string(nil), m.order...)
 }
 
-// Available 对没有认证要求的 provider 始终返回 true。
-func (m *Manager) Available(name string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if _, ok := m.auths[name]; !ok {
-		return true
-	}
-	return m.available[name]
-}
-
-// CanDownload 允许支持匿名访问的平台在未登录时继续提供公开歌曲。
-func (m *Manager) CanDownload(name string) bool {
+// State 区分尚未校验、无需登录、已登录和两种未登录状态。
+func (m *Manager) State(name string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	a, ok := m.auths[name]
-	return !ok || !a.Required() || m.available[name]
+	if !ok {
+		return "none"
+	}
+	loggedIn, known := m.available[name]
+	switch {
+	case !known:
+		return "unknown"
+	case loggedIn:
+		return "ok"
+	case a.Required():
+		return "expired"
+	default:
+		return "guest"
+	}
+}
+
+// Available 仅在已确认未登录时返回 false。
+func (m *Manager) Available(name string) bool {
+	state := m.State(name)
+	return state != "expired" && state != "guest"
+}
+
+func (m *Manager) CanDownload(name string) bool {
+	return m.State(name) != "expired"
 }
 
 // SetAvailable 更新状态并返回是否发生变化。
@@ -68,7 +80,7 @@ func (m *Manager) SetAvailable(name string, ok bool) bool {
 	if _, exists := m.auths[name]; !exists {
 		return false
 	}
-	changed := m.available[name] != ok
+	prev, known := m.available[name]
 	m.available[name] = ok
-	return changed
+	return !known || prev != ok
 }

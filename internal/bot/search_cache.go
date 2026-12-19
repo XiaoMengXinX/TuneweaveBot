@@ -129,10 +129,11 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 		if items, ok := a.searches.get(key, time.Now()); ok {
 			return items, nil
 		}
+		version := a.loginVersion(key.provider)
 		items, _, err := a.providers.Search(shared, key.provider, key.keyword, searchFetchLimit, 0)
 		if err != nil {
 			if errors.Is(err, provider.ErrAuthRequired) {
-				a.pauseDownloads(a.workCtx, key.provider)
+				a.setLoginStatus(a.workCtx, key.provider, false, version)
 			}
 			return nil, err
 		}

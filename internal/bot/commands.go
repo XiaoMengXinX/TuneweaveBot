@@ -19,11 +19,11 @@ func (a *App) setupCommands(ctx context.Context, tg *tgb.Bot) {
 		{Command: "help", Description: "使用帮助"},
 	}
 	adminOnly := []models.BotCommand{
-		{Command: "login", Description: "登录插件账号"},
+		{Command: "login", Description: "选择音乐平台并登录"},
 		{Command: "rmcache", Description: "清除歌曲缓存"},
 		{Command: "reload", Description: "重载配置与插件"},
 		{Command: "checkupdate", Description: "检查插件更新"},
-		{Command: "plugin", Description: "查看插件状态与 manifest"},
+		{Command: "plugin", Description: "管理插件启停，查看内存和详情"},
 		{Command: "setcachechat", Description: "设置 Guest Mode 缓存群"},
 	}
 

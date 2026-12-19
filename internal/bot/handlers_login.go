@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"image"
+	"image/png"
 	"math"
-	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/skip2/go-qrcode"
+	"golang.org/x/image/draw"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
@@ -29,20 +32,45 @@ func loginQRValidity(challenge *provider.AuthChallenge) time.Duration {
 	return 3 * time.Minute
 }
 
-// 部分平台直接签发二维码图片，重新编码会改变扫码内容。
 func loginPNG(content string) ([]byte, error) {
-	if raw, ok := strings.CutPrefix(content, qrPNGPrefix); ok {
-		data, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil || http.DetectContentType(data) != "image/png" {
-			return nil, errors.New("登录二维码 PNG 无效")
-		}
+	const size = 512
+	raw, ok := strings.CutPrefix(content, qrPNGPrefix)
+	if !ok {
+		return qrcode.Encode(content, qrcode.High, size)
+	}
+	data, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	side := max(cfg.Width, cfg.Height)
+	if side >= size {
 		return data, nil
 	}
-	return qrcode.Encode(content, qrcode.High, 512)
+	// 平台签发的小图在 Telegram 中会被加上模糊背景。按最近邻放大，保留码点边界。
+	src, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	w, h := cfg.Width*size/side, cfg.Height*size/side
+	x, y := (size-w)/2, (size-h)/2
+	draw.NearestNeighbor.Scale(dst, image.Rect(x, y, x+w, y+h), src, src.Bounds(), draw.Over, nil)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // tokenLoginBudget 是 token 登录等待用户回复的超时
 const tokenLoginBudget = 3 * time.Minute
+
+const loginCallbackPrefix = "login "
 
 func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	m := update.Message
@@ -52,26 +80,87 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		}
 		return
 	}
-	if !a.loginMu.TryLock() {
-		if _, err := a.reply(ctx, m, render.LoginBusy); err != nil {
+	name, mode := parseLoginArgs(commandArguments(m))
+	if name != "" {
+		if p, ok := a.providers.Lookup(name); ok {
+			name = p.Name()
+		}
+		a.startLogin(ctx, m, name, mode, "")
+		return
+	}
+
+	names := a.auth.Names()
+	if len(names) == 0 {
+		if _, err := a.reply(ctx, m, render.LoginUnavailable); err != nil {
 			a.log.Errorln(err)
 		}
+		return
+	}
+	var rows [][]models.InlineKeyboardButton
+	for pair := range slices.Chunk(names, 2) {
+		var row []models.InlineKeyboardButton
+		for _, name := range pair {
+			data := strings.TrimSpace(loginCallbackPrefix + name + " " + mode)
+			row = append(row, models.InlineKeyboardButton{Text: a.providerDisplay(name), CallbackData: data})
+		}
+		rows = append(rows, row)
+	}
+	rows = append(rows, []models.InlineKeyboardButton{{Text: render.CancelLogin, CallbackData: loginCallbackPrefix + "-"}})
+	if _, err := tg.SendMessage(ctx, &tgb.SendMessageParams{
+		ChatID: m.Chat.ID, Text: render.LoginChoose,
+		ReplyParameters: &models.ReplyParameters{MessageID: m.ID, AllowSendingWithoutReply: true},
+		ReplyMarkup:     models.InlineKeyboardMarkup{InlineKeyboard: rows},
+	}); err != nil {
+		a.log.Errorln(err)
+	}
+}
+
+func (a *App) handleCallbackLogin(ctx context.Context, tg *tgb.Bot, update *models.Update) {
+	q := update.CallbackQuery
+	m := q.Message.Message
+	if m == nil || m.Chat.Type != models.ChatTypePrivate {
+		a.answerCallback(ctx, q.ID, render.LoginPrivate)
+		return
+	}
+	name, mode, _ := strings.Cut(strings.TrimPrefix(q.Data, loginCallbackPrefix), " ")
+	if name == "-" {
+		a.answerCallback(ctx, q.ID, "")
+		if err := a.editMessage(ctx, m.Chat.ID, m.ID, render.LoginCancelled, emptyKeyboard()); err != nil {
+			a.log.Errorln(err)
+		}
+		return
+	}
+	if mode != "" && mode != "token" {
+		a.answerCallback(ctx, q.ID, render.LoginUnsupported)
+		return
+	}
+	a.startLogin(ctx, m, name, mode, q.ID)
+}
+
+func (a *App) startLogin(ctx context.Context, m *models.Message, name, mode, queryID string) {
+	reject := func(text string) {
+		if queryID != "" {
+			a.answerCallback(ctx, queryID, text)
+		} else if _, err := a.reply(ctx, m, text); err != nil {
+			a.log.Errorln(err)
+		}
+	}
+	auth, ok := a.auth.Get(name)
+	if !ok {
+		reject(render.LoginUnsupported)
+		return
+	}
+	if !a.loginMu.TryLock() {
+		reject(render.LoginBusy)
 		return
 	}
 	defer a.loginMu.Unlock()
-
-	providerName, mode := parseLoginArgs(commandArguments(m))
-	if providerName == "" {
-		providerName = a.providers.DefaultName()
-	} else if p, ok := a.providers.Lookup(providerName); ok {
-		providerName = p.Name()
-	}
-	auth, ok := a.auth.Get(providerName)
-	if !ok {
-		if _, err := a.reply(ctx, m, render.LoginUnsupported); err != nil {
+	if queryID != "" {
+		a.answerCallback(ctx, queryID, "")
+		if err := a.editMessage(ctx, m.Chat.ID, m.ID, render.LoginSelected(a.providerDisplay(name)), emptyKeyboard()); err != nil {
 			a.log.Errorln(err)
+			return
 		}
-		return
 	}
 
 	challenge, err := auth.Begin(a.pollCtx, mode)
@@ -121,6 +210,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		}
 		return
 	}
+	display := a.providerDisplay(auth.Name())
 	validity := loginQRValidity(challenge)
 	expiresAt := time.Now().Add(validity)
 	keyboard := cancelLoginKeyboard()
@@ -130,7 +220,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 	photo, err := a.tg.SendPhoto(ctx, &tgb.SendPhotoParams{
 		ChatID:          m.Chat.ID,
 		Photo:           &models.InputFileUpload{Filename: "login-qr.png", Data: bytes.NewReader(png)},
-		Caption:         render.LoginQRCaption(int(validity / time.Second)),
+		Caption:         render.LoginQRCaption(display, int(validity/time.Second)),
 		ParseMode:       models.ParseModeHTML,
 		ReplyParameters: &models.ReplyParameters{MessageID: m.ID},
 		ReplyMarkup:     keyboard,
@@ -158,7 +248,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		text, markup := ev.text(), emptyKeyboard()
 		switch ev.state {
 		case loginWaiting:
-			text, markup = render.LoginQRCaption(ev.remain), keyboard
+			text, markup = render.LoginQRCaption(display, ev.remain), keyboard
 		case loginScanned:
 			markup = cancelLoginKeyboard()
 		}
@@ -406,6 +496,11 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 				return
 			}
 			if err != nil {
+				if errors.Is(err, provider.ErrAuthRequired) {
+					a.log.Errorln(err)
+					report(loginEvent{state: loginFailed})
+					return
+				}
 				failures++
 				if failures >= 10 {
 					a.log.Errorln(err)

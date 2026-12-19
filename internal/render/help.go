@@ -77,46 +77,68 @@ func Help(sources []HelpSource, commands []HelpCommand, botUsername string) stri
 
 // PluginStatus 是 /plugin 中一个插件的状态。
 type PluginStatus struct {
-	Name         string
-	DisplayName  string
-	Version      string
-	Build        string // commit 与构建时间，空表示未注入
-	Capabilities []string
-	Instances    int
-	Default      bool
-	Auth         string // 空表示插件不需要登录
-	Updatable    bool
-	Path         string
+	Name                  string
+	DisplayName           string
+	Version               string
+	Build                 string // commit 与构建时间，空表示未注入
+	Capabilities          []string
+	Instances             int
+	MemoryBytes           int64
+	Enabled               bool
+	Default               bool
+	Auth                  string
+	AuthCheck, AuthNotify bool
+	Updatable             bool
+	Path                  string
 }
 
-// PluginStatusList 汇总所有插件的状态。
 func PluginStatusList(items []PluginStatus) string {
 	var b strings.Builder
-	for i, p := range items {
-		if i > 0 {
-			b.WriteString("\n")
+	b.WriteString("<b>插件管理</b>\n")
+	var total int64
+	for _, p := range items {
+		fmt.Fprintf(&b, "\n<b>%s</b>  ", Escape(p.DisplayName))
+		if !p.Enabled {
+			b.WriteString("已停用")
+			continue
 		}
-		fmt.Fprintf(&b, "<b>%s</b> (<code>%s</code>)", Escape(p.DisplayName), Escape(p.Name))
+		total += p.MemoryBytes
 		if p.Default {
-			b.WriteString(" · 默认")
+			b.WriteString("默认  ")
 		}
-		build := p.Build
-		if build == "" {
-			build = "无构建信息"
+		b.WriteString(Bytes(uint64(p.MemoryBytes)))
+		if label := LoginStatus(p.Auth); label != "" && p.Auth != "ok" {
+			fmt.Fprintf(&b, "  %s", label)
 		}
-		fmt.Fprintf(&b, "\n版本：v%s（%s）\n", Escape(p.Version), Escape(build))
-		fmt.Fprintf(&b, "能力：%s · 常驻实例 %d\n", Escape(strings.Join(p.Capabilities, "/")), p.Instances)
-		if p.Auth != "" {
-			fmt.Fprintf(&b, "登录：%s\n", Escape(p.Auth))
-		}
-		update := "未声明更新地址"
-		if p.Updatable {
-			update = "已启用"
-		}
-		fmt.Fprintf(&b, "自动更新：%s\n", update)
-		fmt.Fprintf(&b, "文件：<code>%s</code>\n", Escape(p.Path))
 	}
-	b.WriteString("\n发送 <code>/plugin 插件名</code> 查看 manifest")
+	fmt.Fprintf(&b, "\n\nWASM线性内存合计 %s（含临时实例）", Bytes(uint64(total)))
+	b.WriteString("\n选择插件查看详情，或发送 <code>/plugin 插件名</code> 查看 manifest")
+	return b.String()
+}
+
+func PluginDetails(p PluginStatus) string {
+	var b strings.Builder
+	if !p.Enabled {
+		return fmt.Sprintf("<b>%s</b>（已停用）\n文件：<code>%s</code>", Escape(p.Name), Escape(p.Path))
+	}
+	fmt.Fprintf(&b, "<b>%s</b> (<code>%s</code>)", Escape(p.DisplayName), Escape(p.Name))
+	if p.Default {
+		b.WriteString("（默认）")
+	}
+	build := p.Build
+	if build == "" {
+		build = "无构建信息"
+	}
+	fmt.Fprintf(&b, "\n版本：v%s（%s）\n", Escape(p.Version), Escape(build))
+	fmt.Fprintf(&b, "能力：%s\n常驻池容量 %d\nWASM线性内存：%s（含临时实例）\n", Escape(strings.Join(p.Capabilities, "/")), p.Instances, Bytes(uint64(p.MemoryBytes)))
+	if label := LoginStatus(p.Auth); label != "" {
+		fmt.Fprintf(&b, "登录：%s\n", label)
+	}
+	update := "未声明更新地址"
+	if p.Updatable {
+		update = "已启用"
+	}
+	fmt.Fprintf(&b, "自动更新：%s\n文件：<code>%s</code>", update, Escape(p.Path))
 	return b.String()
 }
 

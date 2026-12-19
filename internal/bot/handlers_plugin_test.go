@@ -1,0 +1,132 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
+)
+
+func TestPluginManagement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds WASM fixtures")
+	}
+	a, tg, telegram := newSearchTest(t, 0)
+	dir := t.TempDir()
+	for name, src := range map[string]string{"example": "./plugins/example", "other": "./internal/plugin/testdata/credential.go"} {
+		cmd := exec.Command("go", "build", "-buildmode=c-shared", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(dir, name+".wasm"), src)
+		cmd.Dir = "../.."
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=wasip1", "GOARCH=wasm")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", src, err, out)
+		}
+	}
+	a.cfgPath = filepath.Join(t.TempDir(), "config.toml")
+	const disabled = "[plugins.other]\nenabled = false\n"
+	if err := os.WriteFile(a.cfgPath, []byte(disabled), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(off bool) {
+		t.Helper()
+		m, err := plugin.Load(t.Context(), plugin.Config{
+			Dir: dir, Default: "example",
+			Runtime: plugin.RuntimeConfig{ScratchDir: t.TempDir(), MediaDir: t.TempDir()},
+			Plugins: map[string]plugin.Settings{"other": {Disabled: off}},
+		}, a.store, a.log, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.plugins, a.providers, a.auth = m, m.Providers(), m.Auths()
+		a.generation++
+		a.pollCtx, a.reload = context.WithCancelCause(a.workCtx)
+	}
+	checkConfig := func(want string, reloaded bool) {
+		t.Helper()
+		b, err := os.ReadFile(a.cfgPath)
+		if err != nil || string(b) != want || (context.Cause(a.pollCtx) == ErrReload) != reloaded {
+			t.Fatalf("config = %q, err = %v, reload = %v", b, err, context.Cause(a.pollCtx))
+		}
+	}
+	load(true)
+	defer func() { a.plugins.Close(context.Background()) }()
+	result, err := a.apiPlugins(nil, webapp.User{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(result)
+	if err != nil || !strings.Contains(string(data), `"memory_bytes":`+strconv.FormatInt(a.plugins.Info()[0].MemoryBytes, 10)) {
+		t.Fatalf("插件列表内存: %s, %v", data, err)
+	}
+	press := func(data string, user int64) {
+		searchPress(t, a.adminOnly(a.handleCallbackPlugin), tg, data, user, nil, time.Now())
+	}
+	text, list := a.pluginPage(a.pluginStatuses(), "list", 0)
+	if !strings.Contains(text, "已停用") || len(list.InlineKeyboard[0]) != 1 {
+		t.Fatalf("插件列表: %s, %+v", text, list)
+	}
+	ask := list.InlineKeyboard[1][1].CallbackData
+	press(ask, 42)
+	confirm := telegram.markups[0].InlineKeyboard[0]
+	press(confirm[1].CallbackData, 42)
+	checkConfig(disabled, false)
+	press(ask, 42)
+	press(confirm[0].CallbackData, 7)
+	checkConfig(disabled, false)
+	press(confirm[0].CallbackData, 42)
+	checkConfig("[plugins.other]\nenabled = true\n", true)
+	a.plugins.Close(t.Context())
+	load(false)
+	press(confirm[0].CallbackData, 42)
+	if !strings.Contains(telegram.answers[len(telegram.answers)-1], "/plugin") {
+		t.Fatal("旧按钮应提示刷新")
+	}
+	disable := func(name, body string) error {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.SetPathValue("name", name)
+		_, err := a.apiPluginSetEnabled(r, webapp.User{ID: 42})
+		return err
+	}
+	if disable("example", `{"enabled":false}`) == nil || disable("session", "{}") == nil {
+		t.Fatal("默认插件或缺少 enabled 时应拒绝变更")
+	}
+	checkConfig("[plugins.other]\nenabled = true\n", false)
+	_, details := a.pluginPage(a.pluginStatuses(), "detail", 1)
+	settings := details.InlineKeyboard[0]
+	if len(settings) != 2 {
+		t.Fatalf("缺少登录开关：%v", settings)
+	}
+	press(settings[1].CallbackData, 7)
+	checkConfig("[plugins.other]\nenabled = true\n", false)
+	press(settings[1].CallbackData, 42)
+	checkConfig("[plugins.other]\nauth_notify = false\nenabled = true\n", false)
+	configPage, err := a.apiConfig(nil, webapp.User{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configData, err := json.Marshal(configPage)
+	if err != nil || !strings.Contains(string(configData), `"plugins.other"`) || !strings.Contains(string(configData), `"auth_notify"`) {
+		t.Fatal("missing plugin settings")
+	}
+	for _, schema := range a.plugins.ConfigSchemas() {
+		if schema.HasAuth && schema.Name != "other" {
+			t.Fatal("schema must use the plugin filename")
+		}
+	}
+	item := a.pluginStatuses()[1]
+	if item.AuthNotify || !item.AuthCheck {
+		t.Fatal("关闭掉登录提醒影响了登录检测")
+	}
+	if err := disable("session", `{"enabled":false}`); err != nil {
+		t.Fatal(err)
+	}
+	checkConfig("[plugins.other]\nauth_notify = false\nenabled = false\n", true)
+}

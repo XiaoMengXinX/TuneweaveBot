@@ -90,7 +90,7 @@ func newTestApp(tg *tgb.Bot) *App {
 		workCtx:      context.Background(),
 		pollCtx:      context.Background(),
 		musicSem:     semaphore.NewWeighted(int64(cfg.Download.Concurrency)),
-		warnCancels:  map[string]context.CancelFunc{},
+		loginWatches: map[string]*loginWatch{},
 		tg:           tg,
 		me:           &models.User{ID: 1, Username: "testbot"},
 		usernames:    []string{"testbot"},

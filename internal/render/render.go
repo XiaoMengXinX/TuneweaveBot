@@ -62,6 +62,8 @@ const (
 	InlineInputKeyword  = "请输入关键词"
 	BotName             = "TuneweaveBot"
 
+	LoginChoose      = "请选择要登录的音乐平台"
+	LoginUnavailable = "当前没有支持登录的平台"
 	LoginPrivate     = "请在与 bot 的私聊中登录音乐平台"
 	LoginBusy        = "已有登录会话进行中"
 	LoginKeyFailed   = "发起登录失败，请稍后重试"
@@ -69,10 +71,10 @@ const (
 	LoginCheckFailed = "查询登录状态失败，请稍后重试"
 	LoginCancelled   = "已取消登录"
 	LoginReloading   = "bot 正在重载，登录已中断，请稍后重新 /login"
-	LoginFailed      = "登录失败，请稍后重试"
+	LoginFailed      = "登录失败，请重新发送 /login"
 	CancelLogin      = "取消登录"
 
-	LoginUnsupported = "当前 Provider 不支持登录"
+	LoginUnsupported = "当前平台不支持登录"
 	LoginSessionOver = "登录会话已结束，可发送 /login"
 	LoginNoSession   = "当前没有进行中的登录会话，可发送 /login"
 
@@ -81,7 +83,7 @@ const (
 	NoUpdatablePlugins = "没有可检查更新的插件"
 	UpdateNow          = "立即更新"
 	UpdateExpired      = "更新按钮已失效，请重新 /checkupdate"
-	UpdateBusy         = "已有插件更新在进行中"
+	UpdateBusy         = "正在变更插件，请稍后再试"
 	UpdatingPlugins    = "正在下载并校验插件..."
 
 	InputChatID          = "缓存群 ID 须为数字，也可以在目标群内直接发送 /setcachechat"
@@ -111,16 +113,24 @@ func CookieExpired(provider string) string {
 }
 
 // name 为 provider 内部名，用于拼出可直接复制的 /login 命令。
-func CookieExpiredAdminWarn(display, name string) string {
-	return fmt.Sprintf("%s 登录已失效，新歌下载已暂停，请发送 <code>/login %s</code> 重新登录", Escape(display), Escape(name))
+func CookieExpiredAdminWarn(display, name string, guest bool) string {
+	effect := "新歌下载已暂停"
+	if guest {
+		effect = "仍可匿名使用，部分歌曲或音质受限"
+	}
+	return fmt.Sprintf("%s 未登录，%s。请发送 <code>/login %s</code> 登录", Escape(display), effect, Escape(name))
 }
 
 func CookieResumedAdmin(provider string) string {
-	return Escape(provider) + " 登录已生效，新歌下载已恢复"
+	return Escape(provider) + " 已恢复登录"
 }
 
-func LoginQRCaption(remainSec int) string {
-	return fmt.Sprintf("请扫描二维码登录\n剩余有效期 %d 秒", remainSec)
+func LoginSelected(display string) string {
+	return "登录平台：" + Escape(display)
+}
+
+func LoginQRCaption(display string, remainSec int) string {
+	return fmt.Sprintf("请扫码登录%s\n剩余有效期 %d 秒", Escape(display), remainSec)
 }
 
 func LoginScanned(nickname string) string {
@@ -339,7 +349,7 @@ func StatusInfo(chatTitle, chatUsername string, chatID, userID, total, chatCount
 
 // RuntimeInfo 是 /status 中的运行状态：进程运行时长与内存占用。
 func RuntimeInfo(uptime time.Duration, sys, heap uint64) string {
-	return fmt.Sprintf("<b>[运行状态]</b>\n运行时长: %s\n内存占用: %s（堆 %s）", Uptime(uptime), Bytes(sys), Bytes(heap))
+	return fmt.Sprintf("<b>[运行状态]</b>\n运行时长: %s\nGo运行时内存: %s（堆 %s）", Uptime(uptime), Bytes(sys), Bytes(heap))
 }
 
 // Uptime 取最大的两级单位，如 "3天4小时"、"5分钟"。
@@ -417,13 +427,18 @@ func PluginLine(displayName, name, version, build string) string {
 	return line
 }
 
-// AuthLine 是 /status [登录] 段中的一行。
-func AuthLine(name string, available bool) string {
-	status := "正常"
-	if !available {
-		status = "未登录"
+func LoginStatus(state string) string {
+	switch state {
+	case "ok":
+		return "已登录"
+	case "guest":
+		return "未登录，可匿名使用"
+	case "expired":
+		return "未登录，新歌下载暂停"
+	case "unknown":
+		return "尚未检测"
 	}
-	return fmt.Sprintf("%s: %s", Escape(name), status)
+	return ""
 }
 
 const (

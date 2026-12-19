@@ -36,6 +36,7 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 	type authDTO struct {
 		Name      string `json:"name"`
 		Display   string `json:"display"`
+		Known     bool   `json:"known"`
 		Available bool   `json:"available"`
 		Required  bool   `json:"required"`
 	}
@@ -43,7 +44,8 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 	providers := make([]authDTO, 0, len(names))
 	for _, name := range names {
 		auth, _ := a.auth.Get(name)
-		providers = append(providers, authDTO{Name: name, Display: a.providerDisplay(name), Available: a.auth.Available(name), Required: auth.Required()})
+		state := a.auth.State(name)
+		providers = append(providers, authDTO{Name: name, Display: a.providerDisplay(name), Available: state == "ok", Known: state != "unknown", Required: auth.Required()})
 	}
 
 	var session map[string]any
@@ -65,7 +67,7 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 	}
 	a.web.loginMu.Unlock()
 
-	// 没有进行中的面板会话却拿不到登录锁，说明 /login 命令的会话正在进行
+	// 其他管理员的面板会话和命令会话共用登录锁。
 	busy := false
 	if !active {
 		if a.loginMu.TryLock() {
