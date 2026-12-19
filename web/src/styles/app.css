@@ -251,6 +251,27 @@ button.cell:active {
   font-size: var(--fs-small);
 }
 
+.plugin-row {
+  padding-block: 0;
+}
+
+.plugin-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 10px;
+}
+
+.plugin-link .cell-title {
+  display: block;
+}
+
+.plugin-link .cell-sub {
+  display: flex;
+  gap: 10px;
+  white-space: nowrap;
+}
+
 .cell-icon {
   flex-shrink: 0;
   width: 30px;

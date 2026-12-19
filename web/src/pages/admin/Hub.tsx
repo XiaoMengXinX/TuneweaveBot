@@ -14,7 +14,7 @@ export function Hub({ hidden }: { hidden: boolean }) {
     refetchInterval: hidden ? false : 10_000,
   })
   const s = status.data
-  const expired = s?.providers.filter((p) => p.auth === 'expired') ?? []
+  const expired = s?.providers.filter((p) => p.auth_notify && (p.auth === 'expired' || p.auth === 'guest')) ?? []
 
   return (
     <div className="page tab-in" hidden={hidden}>

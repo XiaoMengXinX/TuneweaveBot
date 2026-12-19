@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react'
+import type { AuthState } from '../lib/api'
 import { haptic } from '../lib/telegram'
 import { Icon, type IconName } from './Icon'
 import { t } from '../lib/i18n'
@@ -193,7 +194,7 @@ export function Tile({
   )
 }
 
-export function AuthBadge({ auth }: { auth: 'ok' | 'expired' | 'none' }) {
+export function AuthBadge({ auth }: { auth: AuthState }) {
   if (auth === 'ok')
     return (
       <span className="badge ok">
@@ -208,6 +209,8 @@ export function AuthBadge({ auth }: { auth: 'ok' | 'expired' | 'none' }) {
         {t.common.expired}
       </span>
     )
+  if (auth === 'unknown') return <span className="badge">{t.login.unknown}</span>
+  if (auth === 'guest') return <span className="badge">{t.login.signedOut}</span>
   return <span className="badge">{t.common.noLogin}</span>
 }
 

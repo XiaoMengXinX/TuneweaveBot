@@ -64,10 +64,33 @@ const days = (n: number, base: number, wobble: number): T.DayCount[] =>
   })
 
 let generation = 1
+const plugins: T.PluginInfo[] = [
+  { name: 'netease', display_name: '网易云音乐', version: 'v1.4.1', build: 'a1b2c3d 2026-10-28 09:12:44', capabilities: ['provider', 'auth', 'recognize'], instances: 2, memory_bytes: 36 << 20, default: true, enabled: true, updatable: true, auth_check: true, auth_notify: true, path: 'plugins/netease.wasm.gz', auth: 'ok' },
+  { name: 'qqmusic', display_name: 'QQ音乐', version: 'v0.3.0', build: '', capabilities: ['provider', 'auth'], instances: 2, memory_bytes: 23 << 20, default: false, enabled: true, updatable: false, auth_check: true, auth_notify: true, path: 'plugins/qqmusic.wasm', auth: 'guest' },
+  { name: 'spotify', display_name: 'Spotify', version: 'v1.0.0', build: '', capabilities: ['provider', 'auth'], instances: 1, memory_bytes: 12 << 20, default: false, enabled: false, updatable: false, auth_check: true, auth_notify: true, path: 'plugins/spotify.wasm.gz', auth: 'expired' },
+]
 let cacheChat = -1001234567890
 let login: T.LoginSession | null = null
 let loginTimer = 0
-let authOK = params.get('expired') !== '1'
+if (params.get('expired') === '1') plugins[0].auth = 'guest'
+
+function activeProviders() {
+  return plugins.filter((p) => p.enabled && p.capabilities.includes('provider')).map((p) => ({
+    name: p.name, display: p.display_name, default: p.default, auth: p.auth, auth_notify: p.auth_notify,
+  }))
+}
+
+function loginState(): T.LoginState {
+  const providers = activeProviders().filter((p) => p.auth !== 'none').map((p) => ({
+    name: p.name, display: p.display, known: p.auth !== 'unknown', available: p.auth === 'ok', required: p.name === 'spotify',
+  }))
+  return { providers, session: login, busy: false }
+}
+
+function signedIn(name: string) {
+  const plugin = plugins.find((p) => p.name === name)
+  if (plugin) plugin.auth = 'ok'
+}
 
 const match = (song: T.Song, q: string) =>
   !q || [song.title, song.artists, song.album].some((v) => v.toLowerCase().includes(q.toLowerCase())) || song.track_id === q
@@ -122,7 +145,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
   switch (route) {
     case 'GET /me':
       return {
-        id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: PROVIDERS, generation: String(generation),
+        id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: activeProviders(), generation: String(generation),
       } satisfies T.Me
     case 'GET /overview':
       return {
@@ -144,7 +167,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
     case 'GET /search': {
       const q = search.get('q') ?? ''
       if (q === 'nothing') return { items: [] } satisfies T.SearchResults
-      const provider = PROVIDERS.find((p) => p.name === search.get('provider')) ?? PROVIDERS[0]
+      const provider = activeProviders().find((p) => p.name === search.get('provider')) ?? PROVIDERS[0]
       const items: T.SearchItem[] = Array.from({ length: 40 }, (_, i) => ({
         provider: provider.name,
         id: String(5000 + i),
@@ -169,10 +192,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
         runtime: 'go1.26.0',
         arch: 'linux/amd64',
         started_at: now - 3 * 86400 - 4 * 3600 - 1200,
-        providers: [
-          { ...PROVIDERS[0], auth: authOK ? 'ok' : 'expired' },
-          { ...PROVIDERS[1], auth: 'none' },
-        ],
+        providers: activeProviders(),
         memory: { sys: 96.4 * 1024 * 1024, heap: 31.2 * 1024 * 1024 },
         cache_chat: { id: cacheChat, name: cacheChat ? 'Tuneweave Cache' : '' },
         cache_total: songs.length,
@@ -236,21 +256,20 @@ export async function handle(method: string, url: string, body: unknown): Promis
         search,
       )
     case 'GET /admin/login':
-      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK, required: true }], session: login, busy: false } satisfies T.LoginState
+      return loginState()
     case 'POST /admin/login': {
       const token = data.mode === 'token'
       login = {
         id: String(Date.now()),
-        provider: 'netease',
+        provider: data.provider,
         type: token ? 'token' : 'qr',
-        content: token ? '请回复 MUSIC_U cookie 的值，可在浏览器开发者工具中找到。' : '',
+        content: token ? '请提交登录凭据。' : '',
         qr: token ? '' : QR,
-        expires_at: now + 180,
+        expires_at: Math.floor(Date.now() / 1000) + 180,
         state: 'waiting',
         nickname: '',
         note: '',
       }
-      login.expires_at = Math.floor(Date.now() / 1000) + 180
       if (!token) {
         // 演示扫码流程：先变为已扫码，再登录成功
         const session = login
@@ -260,19 +279,19 @@ export async function handle(method: string, url: string, body: unknown): Promis
           session.state = 'scanned'
           session.nickname = '小明'
           loginTimer = window.setTimeout(() => {
-            if (login !== session) return
+            if (login !== session || session.state !== 'scanned') return
             session.state = 'success'
-            authOK = true
+            signedIn(session.provider)
           }, 4000)
         }, 6000)
       }
-      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK, required: true }], session: login, busy: false }
+      return loginState()
     }
     case 'POST /admin/login/token':
       if (login) {
         login.state = String(data.token).length > 5 ? 'success' : 'failed'
         login.nickname = '小明'
-        authOK = authOK || login.state === 'success'
+        if (login.state === 'success') signedIn(login.provider)
       }
       return {}
     case 'DELETE /admin/login':
@@ -280,11 +299,10 @@ export async function handle(method: string, url: string, body: unknown): Promis
       return {}
     case 'GET /admin/plugins':
       return {
-        plugins: [
-          { name: 'netease', display_name: '网易云音乐', version: 'v1.4.1', build: 'a1b2c3d 2026-10-28 09:12:44', capabilities: ['provider', 'auth', 'recognize'], instances: 2, default: true, enabled: true, updatable: true, path: 'plugins/netease.wasm.gz', auth: authOK ? 'ok' : 'expired' },
-          { name: 'qqmusic', display_name: 'QQ音乐', version: 'v0.3.0', build: '', capabilities: ['provider'], instances: 2, default: false, enabled: true, updatable: false, path: 'plugins/qqmusic.wasm', auth: 'none' },
-          { name: 'spotify', display_name: 'spotify', version: '', build: '', capabilities: [], instances: 0, default: false, enabled: false, updatable: false, path: 'plugins/spotify.wasm.gz', auth: 'none' },
-        ],
+        plugins: plugins.map((p) => {
+          if (p.enabled) return { ...p }
+          return { ...p, display_name: p.name, version: '', capabilities: [], instances: 0, memory_bytes: 0 }
+        }),
         rollbacks: params.get('rollback') === '1' ? [{ name: 'netease', display_name: '网易云音乐', version: 'v1.4.1（2026-10-28 09:12:44）', error: 'manifest: abi version 3 not supported' }] : [],
       } satisfies T.Plugins
     case 'POST /admin/plugins/check':
@@ -388,25 +406,24 @@ export async function handle(method: string, url: string, body: unknown): Promis
       requests: 17,
     } satisfies T.CacheDetail
   }
-  if (/^(POST \/admin\/plugins\/[^/]+\/enabled|DELETE \/admin\/plugins\/[^/]+)$/.test(route)) {
-    await wait(600)
-    generation++
-    return {}
-  }
-  const manifest = route.match(/^GET \/admin\/plugins\/([^/]+)\/manifest$/)
-  if (manifest) {
-    return {
-      manifest: {
-        name: manifest[1],
-        display_name: manifest[1] === 'netease' ? '网易云音乐' : 'QQ音乐',
-        version: 'v1.4.1',
-        abi_version: 2,
-        capabilities: ['provider', 'auth', 'recognize'],
-        code: 'ne',
-        link_hosts: ['music.163.com', '163cn.tv'],
-        commands: [{ name: 'netease', description: '网易云点歌' }],
-        update_url: 'https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugins/netease.wasm.gz',
-      },
+  const pluginRoute = route.match(/^(POST|DELETE|GET) \/admin\/plugins\/([^/]+)(?:\/(enabled|manifest|auth))?$/)
+  if (pluginRoute) {
+    const p = plugins.find((item) => item.name === pluginRoute[2])
+    if (!p) throw new ApiError(404, '插件不存在')
+    if (method === 'POST' && pluginRoute[3] === 'auth') {
+      if (data.key === 'auth_check') p.auth_check = data.enabled
+      if (data.key === 'auth_notify') p.auth_notify = data.enabled
+      return {}
+    }
+    if (method === 'GET' && pluginRoute[3] === 'manifest') {
+      return { manifest: { name: p.name, display_name: p.display_name, version: p.version, abi: 2, capabilities: p.capabilities } }
+    }
+    if (method === 'DELETE' || (method === 'POST' && pluginRoute[3] === 'enabled')) {
+      await wait(600)
+      if (method === 'DELETE') plugins.splice(plugins.indexOf(p), 1)
+      else p.enabled = data.enabled
+      generation++
+      return {}
     }
   }
   throw new ApiError(404, '接口不存在')

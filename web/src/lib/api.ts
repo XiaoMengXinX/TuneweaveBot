@@ -128,7 +128,7 @@ export interface SearchResults {
   items: SearchItem[]
 }
 
-export type AuthState = 'ok' | 'expired' | 'none'
+export type AuthState = 'ok' | 'expired' | 'guest' | 'unknown' | 'none'
 
 export interface Status {
   version: string
@@ -137,7 +137,7 @@ export interface Status {
   runtime: string
   arch: string
   started_at: number
-  providers: (Provider & { auth: AuthState })[]
+  providers: (Provider & { auth: AuthState; auth_notify: boolean })[]
   /** 字节：sys 是向系统申请的内存，heap 是使用中的堆 */
   memory: { sys: number; heap: number }
   cache_chat: { id: number; name: string }
@@ -218,7 +218,7 @@ export interface LoginSession {
 }
 
 export interface LoginState {
-  providers: { name: string; display: string; available: boolean; required: boolean }[]
+  providers: { name: string; display: string; known: boolean; available: boolean; required: boolean }[]
   session: LoginSession | null
   busy: boolean
 }
@@ -230,12 +230,15 @@ export interface PluginInfo {
   build: string
   capabilities: string[]
   instances: number
+  memory_bytes: number
   default: boolean
   /** 停用的插件没有加载，只有 name、display_name（文件名）与 path 有意义 */
   enabled: boolean
   updatable: boolean
   path: string
   auth: AuthState
+  auth_check: boolean
+  auth_notify: boolean
 }
 
 export interface Plugins {

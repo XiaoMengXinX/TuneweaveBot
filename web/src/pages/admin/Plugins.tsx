@@ -1,15 +1,35 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
 import { AuthBadge, CellSkeleton, ErrorState, Switch } from '../../components/ui'
-import { del, get, post, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
+import { del, get, post, type PluginInfo, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
+import { formatBytes } from '../../lib/format'
 import { useReloadMutation } from '../../lib/hooks'
 import { back, push } from '../../lib/router'
 import { confirmDialog, haptic, useMainButton } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
 
-const usePlugins = () => useQuery({ queryKey: ['admin', 'plugins'], queryFn: () => get<PluginsData>('/admin/plugins') })
+const usePlugins = () => useQuery({
+  queryKey: ['admin', 'plugins'],
+  queryFn: () => get<PluginsData>('/admin/plugins'),
+  refetchInterval: 10_000,
+})
+
+function usePluginToggle(onSuccess?: () => void) {
+  const { mutate, isPending } = useReloadMutation({
+    onSuccess,
+    mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
+      post(`/admin/plugins/${encodeURIComponent(name)}/enabled`, { enabled }),
+  })
+  return {
+    isPending,
+    async change(plugin: PluginInfo, enabled: boolean) {
+      const ask = enabled ? t.plugins.confirmEnable : t.plugins.confirmDisable
+      if (await confirmDialog(ask(plugin.display_name))) mutate({ name: plugin.name, enabled })
+    },
+  }
+}
 
 export function Plugins() {
   const plugins = usePlugins()
@@ -30,6 +50,8 @@ export function Plugins() {
     onSuccess: () => setUrl(''),
   })
 
+  const toggle = usePluginToggle(check.reset)
+  const busy = toggle.isPending || install.isPending || apply.isPending || check.isPending
   const updates = check.data?.updates ?? []
   const { mutate } = apply
   const onApply = useCallback(async () => {
@@ -38,7 +60,7 @@ export function Plugins() {
     }
   }, [mutate, updates])
   useMainButton(
-    updates.length > 0 ? { text: t.plugins.updateButton(updates.length), onClick: onApply, loading: apply.isPending } : null,
+    updates.length > 0 ? { text: t.plugins.updateButton(updates.length), onClick: onApply, loading: apply.isPending, disabled: busy } : null,
   )
 
   if (plugins.isPending) {
@@ -49,7 +71,7 @@ export function Plugins() {
       </div>
     )
   }
-  if (plugins.isError) {
+  if (plugins.isError && !plugins.data) {
     return (
       <div className="page sub">
         <ErrorState error={plugins.error} onRetry={plugins.refetch} />
@@ -57,6 +79,7 @@ export function Plugins() {
     )
   }
   const data = plugins.data
+  const memory = data.plugins.reduce((total, p) => total + p.memory_bytes, 0)
   const checkable = data.plugins.some((p) => p.updatable)
 
   return (
@@ -75,28 +98,39 @@ export function Plugins() {
         ))}
         <div className="card">
           {data.plugins.map((p) => (
-            <button className="cell" key={p.name} onClick={() => push(`/admin/plugins/${encodeURIComponent(p.name)}`)}>
-              <span className="cell-main">
-                <span className="cell-title truncate" style={{ display: 'block' }}>
-                  {p.display_name}
-                </span>
-                {p.enabled && (
-                  <span className="cell-sub truncate num" style={{ display: 'block' }}>
-                    {p.version}
+            <div className="cell plugin-row" key={p.name}>
+              <button className="cell-main plugin-link" onClick={() => push(`/admin/plugins/${encodeURIComponent(p.name)}`)}>
+                <span className="cell-main">
+                  <span className="cell-title truncate">{p.display_name}</span>
+                  <span className="cell-sub num">
+                    {p.enabled ? (
+                      <>
+                        <span className="truncate">{p.version}</span>
+                        <span>{formatBytes(p.memory_bytes)}</span>
+                      </>
+                    ) : t.plugins.disabled}
                   </span>
-                )}
-              </span>
-              <span className="cell-side inline">
-                {!p.enabled && <span className="badge">{t.plugins.disabled}</span>}
-                {p.default && <span className="badge accent">{t.common.default}</span>}
-                {p.auth === 'expired' && <AuthBadge auth="expired" />}
+                </span>
+                <span className="cell-side">
+                  {p.default && <span className="badge accent">{t.common.default}</span>}
+                  {p.auth === 'expired' && <AuthBadge auth="expired" />}
+                </span>
                 <span className="chevron">
                   <Icon name="chevron" size={18} />
                 </span>
-              </span>
-            </button>
+              </button>
+              {!p.default && (
+                <Switch
+                  label={p.display_name}
+                  checked={p.enabled}
+                  disabled={busy}
+                  onChange={(enabled) => toggle.change(p, enabled)}
+                />
+              )}
+            </div>
           ))}
         </div>
+        <p className="section-note" style={{ marginTop: 0 }}>{t.plugins.totalMemory(formatBytes(memory))}</p>
       </div>
 
       <h2 className="section-title">{t.plugins.updates}</h2>
@@ -143,7 +177,7 @@ export function Plugins() {
             ))}
           </dl>
         )}
-        <button className="btn" disabled={!checkable || check.isPending || apply.isPending} onClick={() => check.mutate()}>
+        <button className="btn" disabled={!checkable || busy} onClick={() => check.mutate()}>
           {check.isPending ? <span className="spinner" /> : <Icon name="refresh" size={18} />}
           {t.plugins.check}
         </button>
@@ -169,7 +203,7 @@ export function Plugins() {
         />
         <button
           className="btn"
-          disabled={!url.trim() || install.isPending || apply.isPending}
+          disabled={!url.trim() || busy}
           onClick={async () => {
             if (await confirmDialog(t.plugins.confirmInstall)) install.mutate(url.trim())
           }}
@@ -194,14 +228,22 @@ export function PluginDetail({ name }: { name: string }) {
     queryFn: () => get<{ manifest: unknown }>(`${path}/manifest`),
     enabled: p?.enabled === true,
   })
-  const setEnabled = useReloadMutation({
-    mutationFn: (enabled: boolean) => post(`${path}/enabled`, { enabled }),
-  })
+  const toggle = usePluginToggle()
   const uninstall = useReloadMutation({
     mutationFn: () => del(path),
     onSuccess: () => back(),
   })
-  const busy = setEnabled.isPending || uninstall.isPending
+  const client = useQueryClient()
+  const auth = useMutation({
+    mutationFn: ({ key, enabled }: { key: 'auth_check' | 'auth_notify'; enabled: boolean }) =>
+      post(`${path}/auth`, { key, enabled }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['admin'] }),
+    onError: (error) => toast.error(error),
+  })
+  const busy = toggle.isPending || uninstall.isPending || auth.isPending
+  if (plugins.isError && !plugins.data) {
+    return <div className="page sub"><ErrorState error={plugins.error} onRetry={plugins.refetch} /></div>
+  }
 
   return (
     <div className="page sub">
@@ -215,12 +257,30 @@ export function PluginDetail({ name }: { name: string }) {
                 label={t.plugins.enabled}
                 checked={p.enabled}
                 disabled={busy}
-                onChange={async (enabled) => {
-                  const ask = enabled ? t.plugins.confirmEnable : t.plugins.confirmDisable
-                  if (await confirmDialog(ask(p.display_name))) setEnabled.mutate(enabled)
-                }}
+                onChange={(enabled) => toggle.change(p, enabled)}
               />
             </div>
+          </div>
+        )}
+        {p?.enabled && p.auth !== 'none' && (
+          <div className="card">
+            {([
+              ['auth_check', t.plugins.authCheck, t.plugins.checkHint],
+              ['auth_notify', t.plugins.authNotify, t.plugins.notifyHint],
+            ] as const).map(([key, label, hint]) => (
+              <div key={key} className="cell">
+                <div className="cell-main">
+                  <div className="cell-title">{label}</div>
+                  <div className="cell-sub">{hint}</div>
+                </div>
+                <Switch
+                  label={label}
+                  checked={auth.isPending && auth.variables.key === key ? auth.variables.enabled : p[key]}
+                  disabled={busy}
+                  onChange={(enabled) => auth.mutate({ key, enabled })}
+                />
+              </div>
+            ))}
           </div>
         )}
         {p && !p.enabled && (
@@ -237,6 +297,12 @@ export function PluginDetail({ name }: { name: string }) {
               <dt>{t.plugins.name}</dt>
               <dd className="mono selectable">{p.name}</dd>
             </div>
+            {p.auth !== 'none' && (
+              <div className="kv">
+                <dt>{t.hub.login}</dt>
+                <dd><AuthBadge auth={p.auth} /></dd>
+              </div>
+            )}
             <div className="kv">
               <dt>{t.plugins.version}</dt>
               <dd className="num selectable">{p.version}</dd>
@@ -254,6 +320,10 @@ export function PluginDetail({ name }: { name: string }) {
             <div className="kv">
               <dt>{t.plugins.instances}</dt>
               <dd className="num">{p.instances}</dd>
+            </div>
+            <div className="kv">
+              <dt>{t.plugins.memory}</dt>
+              <dd className="num">{formatBytes(p.memory_bytes)}</dd>
             </div>
             <div className="kv">
               <dt>{t.plugins.autoUpdate}</dt>

@@ -25,7 +25,7 @@ export function Login() {
   const login = useQuery({
     queryKey: ['admin', 'login'],
     queryFn: () => get<LoginState>('/admin/login'),
-    refetchInterval: (q) => (active(q.state.data?.session) ? 1500 : false),
+    refetchInterval: (q) => (q.state.data?.busy || active(q.state.data?.session) ? 1500 : false),
   })
   const setState = (state: LoginState) => client.setQueryData(['admin', 'login'], state)
   // 只展示本次打开页面期间进行过的会话；服务端会保留上一次会话的终态
@@ -90,11 +90,11 @@ export function Login() {
                 <div className="cell">
                   <div className="cell-main">
                     <div className="cell-title">{p.display}</div>
-                    <div className="cell-sub">{p.available ? t.login.valid : guest ? t.login.guest : t.login.invalid}</div>
+                    {p.known && <div className="cell-sub">{p.available ? t.login.valid : guest ? t.login.guest : t.login.invalid}</div>}
                   </div>
-                  <span className={`badge ${p.available ? 'ok' : guest ? '' : 'danger'}`}>
+                  <span className={`badge ${p.available ? 'ok' : guest || !p.known ? '' : 'danger'}`}>
                     <i className="dot" />
-                    {p.available ? t.common.loggedIn : guest ? t.login.signedOut : t.common.expired}
+                    {!p.known ? t.login.unknown : p.available ? t.common.loggedIn : guest ? t.login.signedOut : t.common.expired}
                   </span>
                 </div>
                 <div className="btn-row" style={{ padding: '4px 14px 14px' }}>
