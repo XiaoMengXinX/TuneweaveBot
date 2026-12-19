@@ -3,13 +3,13 @@ module github.com/XiaoMengXinX/TuneweaveBot
 go 1.27.5
 
 require (
-	github.com/Eyevinn/mp4ff v0.61.0
+	github.com/Eyevinn/mp4ff v0.65.0
 	github.com/XiaoMengXinX/163KeyMarker v0.0.0-20221030134715-67afb724a936
 	github.com/bogem/id3v2 v1.2.0
 	github.com/glebarez/sqlite v1.11.0
-	github.com/go-flac/flacpicture v0.2.0
-	github.com/go-flac/flacvorbis v0.1.0
-	github.com/go-flac/go-flac v0.3.1
+	github.com/go-flac/flacpicture v0.3.0
+	github.com/go-flac/flacvorbis v0.2.0
+	github.com/go-flac/go-flac v1.0.0
 	github.com/go-telegram/bot v1.32.0
 	github.com/longbridgeapp/opencc v0.3.13
 	github.com/mattn/go-isatty v0.0.24

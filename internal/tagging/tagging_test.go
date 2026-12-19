@@ -1,6 +1,7 @@
 package tagging
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/XiaoMengXinX/163KeyMarker"
 	"github.com/bogem/id3v2"
+	"github.com/go-flac/flacvorbis"
+	"github.com/go-flac/go-flac"
 )
 
 func TestWriteEmptyFormat(t *testing.T) {
@@ -96,5 +99,38 @@ func TestWriteID3SkipsUnknownExtension(t *testing.T) {
 	payload, _ := json.Marshal(Metadata{Title: "Song"})
 	if err := Write(path, "", "id3", payload); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWriteFLAC(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "song.flac")
+	original, err := flac.ParseFile("testdata/silence.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := original.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"Song", "新版"} {
+		payload, _ := json.Marshal(Metadata{Title: title, Artists: []string{"A", "B"}})
+		if err := Write(path, "", "id3", payload); err != nil {
+			t.Fatal(err)
+		}
+		got, err := flac.ParseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Meta) != 2 || got.Meta[0].Type != flac.StreamInfo || !bytes.Equal(got.Frames, original.Frames) {
+			t.Fatalf("unexpected FLAC structure: %d metadata blocks, frames %q", len(got.Meta), got.Frames)
+		}
+		tag, err := flacvorbis.ParseFromMetaDataBlock(*got.Meta[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]string{"TITLE": title, "ARTIST": "A, B"} {
+			if values, err := tag.Get(key); err != nil || len(values) != 1 || values[0] != want {
+				t.Errorf("%s = %q, %v; want %q", key, values, err, want)
+			}
+		}
 	}
 }
