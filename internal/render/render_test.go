@@ -47,6 +47,16 @@ func TestEscapeInTemplates(t *testing.T) {
 	}
 }
 
+func TestMusicWithoutAlbum(t *testing.T) {
+	if got := MusicStatus("Song", "  ", "m4a", Downloading); got != "Song\n格式: m4a\n"+Downloading {
+		t.Fatal(got)
+	}
+	got := MusicCaption("Song", "Artist", "", "m4a", 3.33, 129.5, "YouTube Music", "Bot")
+	if !strings.HasPrefix(got, "「Song」- Artist\n#") {
+		t.Fatal(got)
+	}
+}
+
 func TestStatusInfoChatVariants(t *testing.T) {
 	private := StatusInfo("", "alice", 42, 42, 1, 1, 1)
 	if !strings.Contains(private, `tg://user?id=42`) {

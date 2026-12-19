@@ -196,9 +196,16 @@ func PluginUpdateFailedLine(displayName, name, reason string) string {
 
 func Escape(s string) string { return html.EscapeString(s) }
 
+func albumLine(album string) string {
+	if strings.TrimSpace(album) == "" {
+		return ""
+	}
+	return "\n专辑: " + Escape(album)
+}
+
 // musicHeader 是状态消息的歌曲信息部分；ext 未知时省略格式行。
 func musicHeader(name, album, ext string) string {
-	text := Escape(name) + "\n专辑: " + Escape(album) + "\n"
+	text := Escape(name) + albumLine(album) + "\n"
 	if ext != "" {
 		text += "格式: " + Escape(ext) + "\n"
 	}
@@ -242,7 +249,7 @@ func TransferWithInfo(name, album, ext, state, speed string, written, total int6
 }
 
 func SongInfo(name, artists, album string) string {
-	return fmt.Sprintf("「%s」- %s\n专辑: %s", Escape(name), Escape(artists), Escape(album))
+	return fmt.Sprintf("「%s」- %s", Escape(name), Escape(artists)) + albumLine(album)
 }
 
 func RecognizeResult(name, artists, album string) string {
