@@ -237,9 +237,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **QQ音乐**支持 `/login qq` 扫码和 `/login qq token` 提交Cookie。扫码请在2分钟内用手机QQ确认。默认音质为 `high`，按可用权限逐档降低。启用 `auto_renew` 后，插件在定时检查时尝试用完整的QQ授权信息续期，续期结果保存在插件KV。请保护配置文件与数据库。
 
-**YouTube Music**支持访客搜索和公开音频上传。管理员可在私聊发送 `/login ytm token`，也可在面板选择凭据登录。1.2.0起可粘贴单行Cookie或Netscape格式的cookies.txt文本。只提交YouTube相关条目。插件确认账号已登录后才替换原凭据。
-
-播放接口要求重新加载页面时，插件会匿名查询同一视频的YouTube公开播放器。1.3.0起，音乐站返回 `OK` 但音频格式要求签名或 `n` 参数时，插件在本地用纯Go运行时执行裁剪出的YouTube播放器脚本，并按播放器版本缓存求解代码；脚本请求不携带登录凭据。解析成功且取得可用的音频直链后才交给宿主下载上传。遇到登录验证、年龄验证、地区限制、播放许可或DRM保护时，Bot会提示具体原因。
+**YouTube Music**支持访客搜索和公开音频上传。管理员可在私聊发送 `/login ytm token`，也可在面板选择凭据登录，或粘贴单行Cookie及Netscape格式的cookies.txt文本；只提交YouTube相关条目，插件确认账号已登录后才替换原凭据。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
 
 **Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
 
