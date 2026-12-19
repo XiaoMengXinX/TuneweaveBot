@@ -246,7 +246,7 @@ func (a *App) statsDTO(ctx context.Context, stats store.Stats) any {
 func (a *App) apiCacheList(r *http.Request, user webapp.User) (any, error) {
 	limit, offset := pageParams(r)
 	q := r.URL.Query()
-	songs, total, err := a.store.ListSongs(q.Get("q"), q.Get("provider"), limit, offset)
+	songs, total, err := a.store.ListSongs(r.Context(), q.Get("q"), q.Get("provider"), limit, offset)
 	if err != nil {
 		return nil, err
 	}

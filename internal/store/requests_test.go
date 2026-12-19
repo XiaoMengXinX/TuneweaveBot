@@ -55,7 +55,7 @@ func TestRequestsAndStats(t *testing.T) {
 		t.Fatalf("含 NULL 列时 UserSummary.Size = %d, want 1510", summary.Size)
 	}
 
-	songs, total, err := s.UserSongs(7, "", OrderRecent, 10, 0)
+	songs, total, err := s.UserSongs(t.Context(), 7, "", OrderRecent, 10, 0)
 	if err != nil || total != 2 || len(songs) != 2 {
 		t.Fatalf("UserSongs = %d 首 / total %d, %v", len(songs), total, err)
 	}
@@ -66,7 +66,7 @@ func TestRequestsAndStats(t *testing.T) {
 	}
 	// 按歌名排序：英文不区分大小写，中文在英文之后
 	names := func(order SongOrder) []string {
-		songs, _, _ := s.UserSongs(7, "", order, 10, 0)
+		songs, _, _ := s.UserSongs(t.Context(), 7, "", order, 10, 0)
 		var out []string
 		for _, song := range songs {
 			out = append(out, song.SongName)
@@ -83,10 +83,10 @@ func TestRequestsAndStats(t *testing.T) {
 		t.Errorf("未知排序应按最近点歌, got %v want %v", got, want)
 	}
 	// % 与 _ 按字面匹配
-	if songs, total, _ := s.UserSongs(7, "100%_", OrderRecent, 10, 0); total != 1 || songs[0].ID != b.ID {
+	if songs, total, _ := s.UserSongs(t.Context(), 7, "100%_", OrderRecent, 10, 0); total != 1 || songs[0].ID != b.ID {
 		t.Errorf("搜索结果错误: total %d", total)
 	}
-	if _, total, _ := s.ListSongs("周杰伦", "netease", 10, 0); total != 1 {
+	if _, total, _ := s.ListSongs(t.Context(), "周杰伦", "netease", 10, 0); total != 1 {
 		t.Errorf("ListSongs total = %d, want 1", total)
 	}
 
@@ -119,7 +119,7 @@ func TestRequestsAndStats(t *testing.T) {
 	if _, _, err := s.DeleteByRef("qq", "2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, total, _ := s.UserSongs(7, "", OrderRecent, 10, 0); total != 1 {
+	if _, total, _ := s.UserSongs(t.Context(), 7, "", OrderRecent, 10, 0); total != 1 {
 		t.Errorf("删除后 total = %d, want 1", total)
 	}
 }

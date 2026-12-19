@@ -69,7 +69,7 @@ func (a *App) apiSongs(r *http.Request, user webapp.User) (any, error) {
 	if utf8.RuneCountInString(q.Get("q")) > maxKeywordRunes {
 		return nil, badRequest(msgKeywordTooLong)
 	}
-	songs, total, err := a.store.UserSongs(user.ID, q.Get("q"), store.SongOrder(q.Get("order")), limit, offset)
+	songs, total, err := a.store.UserSongs(r.Context(), user.ID, q.Get("q"), store.SongOrder(q.Get("order")), limit, offset)
 	if err != nil {
 		return nil, err
 	}
