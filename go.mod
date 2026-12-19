@@ -1,6 +1,6 @@
 module github.com/XiaoMengXinX/TuneweaveBot
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.61.0

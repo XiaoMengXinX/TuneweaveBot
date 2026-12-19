@@ -1,6 +1,6 @@
 module github.com/XiaoMengXinX/TuneweaveBot/plugins/netease
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/XiaoMengXinX/163KeyMarker v0.0.0-20221030134715-67afb724a936

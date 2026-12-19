@@ -189,7 +189,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
         version: 'v1.6.0',
         commit: 'def95a7c0ffee1234567890abcdef1234567890ab',
         build_time: '2026-11-16 10:24:08',
-        runtime: 'go1.26.0',
+        runtime: 'go1.27.5',
         arch: 'linux/amd64',
         started_at: now - 3 * 86400 - 4 * 3600 - 1200,
         providers: activeProviders(),
