@@ -19,12 +19,13 @@ const mock: Promise<Handler> | null = import.meta.env.VITE_MOCK
   ? import('../mock').then((m) => m.handle as Handler)
   : null
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (mock) return (await mock)(method, path, body) as Promise<T>
   let res: Response
   try {
     res = await fetch('api' + path, {
       method,
+      signal,
       headers: {
         Authorization: 'tma ' + initData,
         'X-Language': lang,
@@ -34,17 +35,19 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error
     throw new ApiError(0, t.common.networkError)
   }
   const data = await res.json().catch(() => null)
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
   if (!res.ok) throw new ApiError(res.status, data?.error ?? t.common.requestFailed(res.status))
   // 代理或网关可能以 200 返回自己的页面
   if (data === null) throw new ApiError(res.status, t.common.badResponse)
   return data as T
 }
 
-export const get = <T>(path: string) => api<T>('GET', path)
+export const get = <T>(path: string, signal?: AbortSignal) => api<T>('GET', path, undefined, signal)
 export const post = <T = unknown>(path: string, body?: unknown) => api<T>('POST', path, body ?? {})
 export const del = <T = unknown>(path: string) => api<T>('DELETE', path)
 

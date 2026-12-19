@@ -19,8 +19,8 @@ export function Cache({ me, hidden }: { me: Me; hidden: boolean }) {
 
   const songs = useInfiniteQuery({
     queryKey: ['admin', 'cache', 'list', q, provider],
-    queryFn: ({ pageParam }) =>
-      get<Page<Song>>('/admin/cache' + query({ q, provider, limit: PAGE_SIZE, offset: pageParam })),
+    queryFn: ({ pageParam, signal }) =>
+      get<Page<Song>>('/admin/cache' + query({ q, provider, limit: PAGE_SIZE, offset: pageParam }), signal),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, p) => n + p.items.length, 0)

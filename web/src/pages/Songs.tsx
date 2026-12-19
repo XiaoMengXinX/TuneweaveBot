@@ -19,10 +19,8 @@ export function Songs({ hidden }: { hidden: boolean }) {
 
   const songs = useInfiniteQuery({
     queryKey: ['songs', 'list', q, order],
-    queryFn: ({ pageParam }) =>
-      get<Page<UserSong>>(
-        '/songs' + query({ q, order, limit: PAGE_SIZE, offset: pageParam }),
-      ),
+    queryFn: ({ pageParam, signal }) =>
+      get<Page<UserSong>>('/songs' + query({ q, order, limit: PAGE_SIZE, offset: pageParam }), signal),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, p) => n + p.items.length, 0)

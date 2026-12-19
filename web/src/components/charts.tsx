@@ -103,10 +103,10 @@ export function TrendChart({ title, data }: { title: string; data: DayCount[] })
                 {formatDayShort(data[i].day)}
               </text>
             ))}
-            {active !== null && (
+            {active !== null && shown && (
               <>
                 <line className="cursor" x1={x(active)} x2={x(active)} y1={PAD.top} y2={baseline} />
-                <circle className="marker" cx={x(active)} cy={y(data[active].count)} r={5} />
+                <circle className="marker" cx={x(active)} cy={y(shown.count)} r={5} />
               </>
             )}
           </svg>

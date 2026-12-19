@@ -1,6 +1,6 @@
 import type { InfiniteData, UseInfiniteQueryResult } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { Page, Song } from '../lib/api'
 import { Skeleton } from './ui'
 
@@ -65,7 +65,8 @@ export function VirtualSongList<T extends Song>({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
-  const items = query.data?.pages.flatMap((p) => p.items) ?? []
+  const pages = query.data?.pages
+  const items = useMemo(() => pages?.flatMap((p) => p.items) ?? [], [pages])
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
 
   useLayoutEffect(() => {

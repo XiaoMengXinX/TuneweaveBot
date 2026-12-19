@@ -10,13 +10,16 @@ import { t } from '../lib/i18n'
 export function Search({ me, hidden }: { me: Me; hidden: boolean }) {
   const [input, setInput] = useState('')
   const [keyword, setKeyword] = useState('')
-  const [provider, setProvider] = useState(() => me.providers.find((p) => p.default)?.name ?? '')
+  const [selected, setProvider] = useState('')
+  const provider = me.providers.some((p) => p.name === selected)
+    ? selected
+    : me.providers.find((p) => p.default)?.name ?? ''
   const { send, sending } = useSendSong()
 
   // 接口一次返回全部结果（bot 最多展示的条数）
   const results = useQuery({
     queryKey: ['search', provider, keyword],
-    queryFn: () => get<SearchResults>('/search' + query({ q: keyword, provider })),
+    queryFn: ({ signal }) => get<SearchResults>('/search' + query({ q: keyword, provider }), signal),
     enabled: keyword !== '',
     staleTime: 5 * 60 * 1000,
     retry: false,
