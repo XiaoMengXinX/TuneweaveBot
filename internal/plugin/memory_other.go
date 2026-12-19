@@ -2,7 +2,14 @@
 
 package plugin
 
-import "context"
+// 其余平台沿用 wazero 的 Go slice 增长方式。
+func reserveMemory(initial, _ uint64) []byte { return make([]byte, 0, initial) }
 
-// 其余平台沿用 wazero 默认的线性内存。
-func withMemoryAllocator(ctx context.Context) context.Context { return ctx }
+func growMemory(buf []byte, size uint64) []byte {
+	if size <= uint64(cap(buf)) {
+		return buf[:size]
+	}
+	return append(buf, make([]byte, size-uint64(len(buf)))...)
+}
+
+func releaseMemory([]byte) {}

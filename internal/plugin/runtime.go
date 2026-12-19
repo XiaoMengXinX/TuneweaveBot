@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"golang.org/x/sync/semaphore"
 
@@ -280,6 +281,7 @@ type Plugin struct {
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
 	engine       wazero.Runtime
 	compiled     wazero.CompiledModule
+	memory       memoryAllocator
 	memoryMB     int    // 单个实例的内存上限
 	recycleAt    uint64 // 常驻实例的内存超过这个字节数时换成新实例
 	config       json.RawMessage
@@ -488,7 +490,7 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 	}
 	modCfg = modCfg.WithFSConfig(fsCfg)
 	state.callDone = ctx.Done()
-	module, err := p.engine.InstantiateModule(withMemoryAllocator(ctx), p.compiled, modCfg)
+	module, err := p.engine.InstantiateModule(experimental.WithMemoryAllocator(ctx, &p.memory), p.compiled, modCfg)
 	if err != nil {
 		r.states.Delete(name)
 		return nil, fmt.Errorf("实例化插件 %s 失败: %w", pluginName, err)

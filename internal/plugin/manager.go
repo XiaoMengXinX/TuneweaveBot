@@ -290,7 +290,7 @@ func (m *Manager) Commands() []PluginCommand {
 	return out
 }
 
-// PluginInfo 是 /status 展示所需的插件信息。
+// PluginInfo 是插件的运行状态。停用的插件只保留文件名和路径。
 type PluginInfo struct {
 	Name         string
 	DisplayName  string
@@ -300,13 +300,17 @@ type PluginInfo struct {
 	Capabilities []string
 	Path         string // 加载的插件文件
 	Instances    int    // 常驻实例数
-	Updatable    bool   // manifest 声明了更新地址
+	Enabled      bool
+	Default      bool
+	MemoryBytes  int64 // 常驻和临时实例的 WASM 线性内存总量
+	Updatable    bool  // manifest 声明了更新地址
 }
 
 // PluginConfigSchema 是一个插件声明的配置项集合，供生成/补全配置使用。
 type PluginConfigSchema struct {
 	Name        string
 	DisplayName string
+	HasAuth     bool
 	Fields      []ConfigField
 }
 
@@ -315,12 +319,14 @@ func (m *Manager) ConfigSchemas() []PluginConfigSchema {
 	out := make([]PluginConfigSchema, 0, len(m.order))
 	for _, name := range m.order {
 		p := m.plugins[name]
-		if len(p.manifest.ConfigSchema) == 0 {
+		if len(p.manifest.ConfigSchema) == 0 && !p.manifest.has("auth") {
 			continue
 		}
+		section, _ := m.ConfigSection(name)
 		out = append(out, PluginConfigSchema{
-			Name:        p.manifest.Name,
+			Name:        section,
 			DisplayName: p.manifest.DisplayName,
+			HasAuth:     p.manifest.has("auth"),
 			Fields:      p.manifest.ConfigSchema,
 		})
 	}
@@ -340,10 +346,22 @@ func (m *Manager) Info() []PluginInfo {
 			Capabilities: append([]string(nil), p.manifest.Capabilities...),
 			Path:         p.path,
 			Instances:    cap(p.pool),
+			Enabled:      true,
+			Default:      name == m.defaultName,
+			MemoryBytes:  p.memory.total.Load(),
 			Updatable:    p.manifest.UpdateURL != "",
 		})
 	}
 	return out
+}
+
+// Installed 按同一加载周期内的固定顺序列出所有插件。
+func (m *Manager) Installed() []PluginInfo {
+	items := m.Info()
+	for _, f := range m.disabled {
+		items = append(items, PluginInfo{Name: f.Name, DisplayName: f.Name, Path: f.Path})
+	}
+	return items
 }
 
 // ManifestJSON 返回插件 manifest 的格式化 JSON。

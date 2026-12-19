@@ -41,6 +41,27 @@ func TestPluginMemoryLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close(ctx)
+	manager := &Manager{plugins: map[string]*Plugin{"example": p}, order: []string{"example"}}
+	memory := func() int64 { return manager.Info()[0].MemoryBytes }
+	resident := memory()
+	if resident <= 0 {
+		t.Fatalf("常驻实例内存 = %d", resident)
+	}
+	temp, err := p.newInstance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := memory(), resident+int64(temp.memoryBytes()); got != want {
+		t.Fatalf("含临时实例内存 = %d, want %d", got, want)
+	}
+	before := memory()
+	if _, ok := temp.module.Memory().Grow(1); !ok || memory() != before+(1<<16) {
+		t.Fatalf("增长一页后内存 = %d, before %d", memory(), before)
+	}
+	runtime.discard(ctx, temp)
+	if got := memory(); got != resident {
+		t.Fatalf("临时实例释放后内存 = %d, want %d", got, resident)
+	}
 	match := func() string {
 		t.Helper()
 		if err := p.call(ctx, "provider.match", map[string]string{"text": "ex:42"}, nil, nil); err != nil {
@@ -57,5 +78,14 @@ func TestPluginMemoryLimit(t *testing.T) {
 	p.recycleAt = 0
 	if recycled := match(); recycled == first {
 		t.Fatal("内存超过阈值的实例应被替换")
+	}
+	inst := <-p.pool
+	p.pool <- inst
+	if got, want := memory(), int64(inst.memoryBytes()); got != want {
+		t.Fatalf("实例替换后内存 = %d, want %d", got, want)
+	}
+	p.Close(ctx)
+	if got := memory(); got != 0 {
+		t.Fatalf("关闭后内存 = %d", got)
 	}
 }
