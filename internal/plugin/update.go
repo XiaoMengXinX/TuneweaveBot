@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -145,25 +146,28 @@ func (m *Manager) updateClient() *http.Client {
 	return &c
 }
 
-func (m *Manager) fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (m *Manager) fetch(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("插件下载地址无效")
 	}
 	resp, err := m.updateClient().Do(req)
 	if err != nil {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载 %s 失败: HTTP %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("下载 %s 失败: HTTP %d", logURL(req.URL), resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("%s 超过 %d 字节上限", url, limit)
+		return nil, fmt.Errorf("%s 超过 %d 字节上限", logURL(req.URL), limit)
 	}
 	return body, nil
 }

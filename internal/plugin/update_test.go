@@ -20,6 +20,17 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
+func TestInstallURLPrivacy(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	m := &Manager{runtime: &Runtime{httpClient: srv.Client()}}
+	for _, endpoint := range []string{srv.URL + "/plugin?token=private", "://invalid?token=private"} {
+		if _, err := m.Install(t.Context(), endpoint); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("expected a download error without query parameters")
+		}
+	}
+}
+
 func TestIsNewer(t *testing.T) {
 	cur := VersionInfo{Version: "1.2.0", BuildTime: "2026-01-01T00:00:00Z"}
 	for _, c := range []struct {

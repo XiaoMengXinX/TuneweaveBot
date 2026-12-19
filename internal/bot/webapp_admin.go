@@ -446,7 +446,7 @@ func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
 		if err != nil {
 			return err
 		}
-		a.log.Printf("管理员 %d 从面板安装插件 %s: %s", user.ID, name, req.URL)
+		a.log.Printf("管理员 %d 从面板安装插件 %s", user.ID, name)
 		return nil
 	})
 }
