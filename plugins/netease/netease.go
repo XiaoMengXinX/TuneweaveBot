@@ -186,7 +186,11 @@ func (c *apiClient) searchAvailable(ctx *pluginsdk.Context, i int, now time.Time
 		return true
 	}
 	until, err := strconv.ParseInt(string(value), 10, 64)
-	return err != nil || now.UnixMilli() >= until
+	if err != nil || now.UnixMilli() >= until {
+		return true
+	}
+	c.limitedUntil[i] = time.UnixMilli(until)
+	return false
 }
 
 func searchCooldownKey(i int) string {

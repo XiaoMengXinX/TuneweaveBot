@@ -362,7 +362,7 @@ func TestSearch(t *testing.T) {
 }
 
 func TestSearchFallbackEndpoints(t *testing.T) {
-	plugintest.New(t)
+	host := plugintest.New(t)
 	var paths []string
 	setTestClient(t, func(r *http.Request) (*http.Response, error) {
 		paths = append(paths, r.URL.Path)
@@ -400,6 +400,16 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 	}
 	if strings.Join(paths, ",") != "/eapi/cloudsearch/pc" {
 		t.Errorf("冷却期内 paths = %v", paths)
+	}
+
+	// 共享状态暂时不可用时，本实例仍应遵守已经读到的冷却时间。
+	clear(host.KV)
+	paths = nil
+	if _, _, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 16); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(paths, ",") != "/eapi/cloudsearch/pc" {
+		t.Errorf("本地冷却期内 paths = %v", paths)
 	}
 
 	// 冷却结束后恢复优先使用主接口
