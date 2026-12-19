@@ -40,10 +40,10 @@ TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
   go test -race ./internal/plugin -run '^TestYouTube'
 ```
 
-最后一条加载YouTube Music 1.2.0及以上版本的真实WASM，用模拟HTTP响应验证cookies.txt导入、Cookie请求头和登录状态。未设置环境变量时，`TestYouTubeCookieWASM`会跳过。修改SDK后先重新构建插件，确保测到新协议。
+最后一条加载YouTube Music 1.3.0及以上版本的真实WASM，用模拟HTTP响应验证cookies.txt导入、Cookie请求头和登录状态。未设置环境变量时，`TestYouTubeCookieWASM`会跳过。修改SDK后先重新构建插件，确保测到新协议。签名和 `n` 参数求解的离线测试在插件目录运行，使用虚构播放器脚本验证裁剪、求解和KV缓存。
 
 ## 联调时如何判断结果
 
-检查YouTube Music时，分开验证 `auth.status`、`provider.metadata` 和 `provider.resolve`。队列能返回歌名和艺人时，播放器仍可能要求登录。只有音乐站请求可以携带会话凭据。检查公开播放器和播放页时，确认请求未携带Cookie、Authorization或X-Origin，且返回的videoId与原请求一致。日志中避免输出Cookie、认证头和临时音频URL。
+检查YouTube Music时，分开验证 `auth.status`、`provider.metadata` 和 `provider.resolve`。队列能返回歌名和艺人时，播放器仍可能要求登录。只有音乐站请求可以携带会话凭据。检查公开播放器、播放页、播放器版本脚本和求解脚本时，确认请求未携带Cookie、Authorization或X-Origin，且公开播放器返回的videoId与原请求一致。日志中避免输出Cookie、认证头和临时音频URL。验证完整播放链时，分别记录 `provider.resolve` 得到歌曲和格式、宿主下载器落盘大小与媒体类型、Telegram实际接收文件三步；插件KV缓存只保存按播放器版本裁剪的公开求解代码。
 
 测试Spotify切换音源时，先确认Spotify处于未登录状态，并选择缓存未命中的歌曲。匹配结果按歌名、完整艺人列表和时长核对。再单独验证 `Resolve` 是否提供音频，以及Telegram是否实际接收文件。云端Bot API上传上限为50 MiB，按打标和写入封面后的大小判断。

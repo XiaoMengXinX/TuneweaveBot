@@ -334,7 +334,11 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 ### YouTube Music的播放结果
 
-音乐站返回 `UNPLAYABLE` 并明确要求重新加载页面时，插件可匿名请求 `www.youtube.com` 的公开播放器。公开播放器也要求重载时，再读取播放页的初始响应。只有videoId一致、状态为 `OK` 且提供可用音频直链时才交给宿主下载。要求登录、验证年龄、限制地区或需要播放许可时停止解析。有歌曲信息但无法播放时，按第5节的 `NoAudio` 处理。
+音乐站返回 `UNPLAYABLE` 并明确要求重新加载页面时，插件可匿名请求 `www.youtube.com` 的公开播放器。公开播放器也要求重载时，再读取播放页的初始响应。只有videoId一致、状态为 `OK` 且提供可用音频直链时才交给宿主下载。
+
+插件1.3.0起，音乐站播放器返回 `OK` 但只提供 `signatureCipher` 时，从 `www.youtube.com/iframe_api` 读取播放器版本并下载对应的 `base.js`，在插件内的纯 Go `goja` 运行时中执行裁剪出的签名和 `n` 参数求解代码。裁剪结果按播放器版本缓存在插件KV，版本变化、缓存缺失或无法执行时重新生成。播放器脚本请求不携带Cookie、Authorization或X-Origin。
+
+解析后的直链仍须是未加密的 HTTPS `*.googlevideo.com` 地址，优先选择M4A，同类按bitrate选择。插件区分登录失效、年龄验证、地区限制、播放许可、DRM或加密保护、音频格式不支持以及播放器脚本解析失败。有歌曲信息但无法播放时返回第5节的 `NoAudio` 及原因；脚本请求限流返回 `rate_limited`。
 
 宿主和独立插件的联合测试见[开发指南](../DEVELOPMENT.md)。
 
@@ -401,7 +405,8 @@ func TestResolve(t *testing.T) {
 `host.Call` 走的是与真实宿主相同的信封与分发逻辑；`host.KV`、`host.Logs`、`host.Media`
 可以预置或断言。纯逻辑（链接解析、字段映射）仍建议写成不依赖
 `Context` 的函数直接测。真实的 wasm 用 `TuneweaveBot plugin-call` 试跑（KV 在内存中，
-调用结束即丢弃；`-config` 传配置，`-blob` 传识曲音频等二进制）。
+调用结束即丢弃；`-config` 传配置，`-blob` 传识曲音频等二进制）。YouTube Music插件用
+虚构播放器脚本验证裁剪、签名和 `n` 参数求解及KV缓存，不依赖外部JavaScript运行时或进程。
 
 1. **无状态**：会话态放 KV，不要放包级变量（实例重建会丢）。
 2. **match 要轻**：`Match` 每条消息都调用，别做重网络请求。
