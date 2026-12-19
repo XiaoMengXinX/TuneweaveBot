@@ -163,7 +163,9 @@ func TestYouTubeOAuthWASM(t *testing.T) {
 		t.Fatal(err)
 	}
 	var challenge string
-	accept, revoked := false, false
+	const scopeFailure = `{"error":{"status":"PERMISSION_DENIED","details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}`
+	rejectStatus, revoked := 400, false
+	rejectChannels := true
 	r.httpClient.Transport = googleTransport(func(req *http.Request) (*http.Response, error) {
 		auth := req.Header.Get("Authorization")
 		cookie := req.Header.Get("Cookie")
@@ -180,6 +182,9 @@ func TestYouTubeOAuthWASM(t *testing.T) {
 			if auth != "Bearer access" || req.URL.Query().Get("mine") != "true" {
 				t.Error("invalid channel check")
 			}
+			if rejectChannels {
+				return googleReply(403, scopeFailure)
+			}
 			return googleReply(200, `{"items":[{"id":"test"}]}`)
 		case "music.youtube.com":
 			if revoked && auth == "Bearer access" {
@@ -189,7 +194,10 @@ func TestYouTubeOAuthWASM(t *testing.T) {
 				return googleReply(200, `{"responseContext":{"mainAppWebResponseContext":{"loggedOut":true}}}`)
 			}
 			if auth == "Bearer access" && cookie == "" {
-				if !accept {
+				switch rejectStatus {
+				case 403:
+					return googleReply(403, scopeFailure)
+				case 400:
 					return googleReply(400, `{"error":{"status":"INVALID_ARGUMENT"}}`)
 				}
 			} else if auth != "" || cookie != "SID=original" {
@@ -235,11 +243,15 @@ func TestYouTubeOAuthWASM(t *testing.T) {
 			}
 		}
 	}
+	login(provider.AuthInsufficientScope)
+	rejectChannels = false
 	login(provider.AuthDenied)
+	rejectStatus = 403
+	login(provider.AuthInsufficientScope)
 	if s, err := ad.Status(ctx); err != nil || !s.Authenticated || p.youtube.token != nil {
 		t.Fatal("rejected grant replaced Cookie")
 	}
-	accept = true
+	rejectStatus = 0
 	login(provider.AuthSuccess)
 	p.Close(ctx)
 	p = load()

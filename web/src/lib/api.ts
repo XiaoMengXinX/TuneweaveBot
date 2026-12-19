@@ -208,7 +208,7 @@ export interface LoginSession {
   content: string
   qr: string
   expires_at: number
-  state: 'waiting' | 'scanned' | 'success' | 'failed' | 'expired' | 'cancelled' | 'reloading' | 'check_failed'
+  state: 'waiting' | 'scanned' | 'success' | 'failed' | 'expired' | 'cancelled' | 'reloading' | 'check_failed' | 'insufficient_scope'
   nickname: string
   note: string
 }

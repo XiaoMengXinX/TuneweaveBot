@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
 
@@ -65,5 +66,20 @@ func TestWebLoginSubmission(t *testing.T) {
 	}
 	if _, err := a.apiLoginCancel(req, webapp.User{ID: 42}); err != nil || context.Cause(ctx) != errLoginCancelled {
 		t.Fatal("owner could not cancel")
+	}
+}
+
+type scopeDeniedAuth struct{ fakeAuthenticator }
+
+func (scopeDeniedAuth) Poll(context.Context, string) (*provider.AuthState, error) {
+	return &provider.AuthState{State: provider.AuthInsufficientScope}, nil
+}
+
+func TestLoginInsufficientScope(t *testing.T) {
+	app := newTestApp(nil)
+	var event loginEvent
+	app.pollQRLogin(t.Context(), scopeDeniedAuth{}, "key", time.Now().Add(5*time.Second), func(e loginEvent) { event = e })
+	if !event.terminal() || event.state != "insufficient_scope" || !strings.Contains(event.text(), "授权范围不足") {
+		t.Fatalf("unexpected login result %q: %s", event.state, event.text())
 	}
 }

@@ -162,6 +162,18 @@ func (adapter *AuthAdapter) pollYouTube(ctx context.Context, key string) (*provi
 		return nil, errors.New("YouTube 授权验证请求失败")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusForbidden {
+		var failure struct {
+			Error struct{ Details []struct{ Reason string } }
+		}
+		if json.NewDecoder(res.Body).Decode(&failure) == nil {
+			for _, detail := range failure.Error.Details {
+				if detail.Reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" {
+					return &provider.AuthState{State: provider.AuthInsufficientScope}, nil
+				}
+			}
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("YouTube 授权验证失败 HTTP %d", res.StatusCode)
 	}
@@ -169,6 +181,9 @@ func (adapter *AuthAdapter) pollYouTube(ctx context.Context, key string) (*provi
 	candidate, err := adapter.Submit(context.WithValue(ctx, youtubeCandidate{}, token), youtubeCredential, "")
 	if err != nil {
 		return nil, err
+	}
+	if candidate.State == provider.AuthInsufficientScope {
+		return candidate, nil
 	}
 	if candidate.State != provider.AuthSuccess {
 		return nil, errors.New("YouTube Music 未识别 Google 授权")

@@ -117,10 +117,11 @@ type AuthChallenge struct {
 
 // AuthState.State 的取值。
 const (
-	AuthWaiting = "waiting"
-	AuthScanned = "scanned"
-	AuthSuccess = "success"
-	AuthExpired = "expired"
+	AuthWaiting           = "waiting"
+	AuthScanned           = "scanned"
+	AuthSuccess           = "success"
+	AuthExpired           = "expired"
+	AuthInsufficientScope = "insufficient_scope"
 )
 
 // Persist 让宿主把凭据写回配置文件的 [plugins.<Section>] <Key>。

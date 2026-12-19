@@ -73,11 +73,12 @@ type Recognizer interface {
 }
 
 const (
-	AuthWaiting = "waiting"
-	AuthScanned = "scanned"
-	AuthSuccess = "success"
-	AuthExpired = "expired"
-	AuthDenied  = "denied"
+	AuthWaiting           = "waiting"
+	AuthScanned           = "scanned"
+	AuthSuccess           = "success"
+	AuthExpired           = "expired"
+	AuthInsufficientScope = "insufficient_scope"
+	AuthDenied            = "denied"
 )
 
 // AuthStatus 是 provider 当前的登录状态。

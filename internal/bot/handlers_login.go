@@ -223,6 +223,9 @@ func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key,
 		a.log.Errorln(err)
 		return loginEvent{state: loginCheckFailed}
 	}
+	if state.State == provider.AuthInsufficientScope {
+		return loginEvent{state: provider.AuthInsufficientScope}
+	}
 	if state.State != provider.AuthSuccess {
 		return loginEvent{state: loginFailed}
 	}
@@ -270,6 +273,8 @@ func (e loginEvent) text() string {
 		return render.LoginCancelled
 	case loginReloading:
 		return render.LoginReloading
+	case provider.AuthInsufficientScope:
+		return render.LoginInsufficientScope
 	case loginCheckFailed:
 		return render.LoginCheckFailed
 	}
@@ -439,6 +444,9 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 					return
 				}
 				report(loginEvent{state: loginSuccess, nickname: state.Nickname, note: note})
+				return
+			case provider.AuthInsufficientScope:
+				report(loginEvent{state: provider.AuthInsufficientScope})
 				return
 			case provider.AuthDenied:
 				report(loginEvent{state: loginFailed})
