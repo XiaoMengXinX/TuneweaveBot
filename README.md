@@ -237,9 +237,11 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **QQ音乐**支持 `/login qq` 扫码和 `/login qq token` 提交Cookie。扫码请在2分钟内用手机QQ确认。默认音质为 `high`，按可用权限逐档降低。启用 `auto_renew` 后，插件在定时检查时尝试用完整的QQ授权信息续期，续期结果保存在插件KV。请保护配置文件与数据库。
 
-**YouTube Music**从插件1.1.0起支持可选的Google OAuth。在Google Cloud启用YouTube Data API v3，创建Web应用客户端，把面板域名下的 `/oauth/youtube/callback` 注册为HTTPS回调地址，并将该路径转发给面板。在 `[webapp]` 设置 `url`、`youtube_client_id` 和 `youtube_client_secret`，重启后通过 `/login ytm oauth` 或管理面板授权。宿主请求 `youtube.readonly` 权限，在数据库保存和续期令牌。`/login ytm token` 可切换到Cookie。Google授权和歌曲播放权限由平台分别判断。
+**YouTube Music**可用访客模式搜索，管理员可用 `/login ytm token` 提交Cookie。Google OAuth仍处于实验阶段。当前网页接口会拒绝部分有效的Google令牌。遇到“授权范围不足”时，可改用Cookie。登录失败会保留原凭据。
 
-**Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配成功后按YouTube Music来源上传和缓存，平台限流时直接提示稍后重试。
+如需测试OAuth，使用1.1.1或更新的插件和配套宿主。在Google Cloud启用YouTube Data API v3，创建Web应用客户端，测试阶段将登录账号加入测试用户。登记 `https://面板域名/oauth/youtube/callback` 并转发到面板。在 `[webapp]` 中设置 `url` 和 `youtube_client_id`，用环境变量 `TUNEWEAVE_WEBAPP_YOUTUBE_CLIENT_SECRET` 提供密钥。重启后发送 `/login ytm oauth` 或在管理面板授权。宿主申请 `youtube.readonly`，通过Google和YouTube Music两项验证后才保存令牌。
+
+**Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。播放状态为 `UNPLAYABLE` 时只能展示已有歌曲信息。Spotify限流时直接提示稍后重试。
 
 **上传大小**按写入标签和封面后的文件计算。云端Bot API单次上传上限为50 MiB，已有的Telegram文件可通过 `file_id` 重发。自建Bot API启用 `--local` 并配置 `[bot] local_mode = true` 后使用本地模式。
 
@@ -266,7 +268,7 @@ Bot API 10.0 的 `guest_message` 与 `answerGuestQuery`。
 - `plugins/netease/`：网易云插件（provider、识曲、登录）
 - `plugins/example/`：最小示例
 
-接口、ABI 与开发步骤见 [`plugins/README.md`](plugins/README.md)。
+宿主构建、独立插件联调和测试见[开发指南](DEVELOPMENT.md)。接口、ABI和登录协议见[插件开发指南](plugins/README.md)。
 
 ## 📄 许可
 

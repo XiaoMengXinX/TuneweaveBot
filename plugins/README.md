@@ -1,11 +1,8 @@
 # 插件开发指南
 
-TuneweaveBot 的核心原则是**宿主对具体平台零知识**：所有与音乐平台相关的逻辑
-（链接解析、元数据、搜索、歌词、识曲、登录）都在 WASM 插件里，宿主
-（`internal/plugin`）只提供运行时与通用能力，不认识任何一个具体平台。
+WASM插件负责链接解析、元数据、音源、搜索、歌词、识曲和平台登录。宿主负责Telegram交互、凭据应用和跨平台匹配。YouTube Music可选用宿主管理的Google OAuth，令牌只在宿主侧使用。
 
-宿主负责：加载 `.wasm` / `.wasm.gz`、维护实例池、施加超时/内存上限、转发 HTTP（带代理与
-SSRF 防护）、提供按插件隔离的 KV、把插件能力包装成
+`internal/plugin` 加载 `.wasm` 或 `.wasm.gz`，维护实例池，限制调用时间和内存，提供HTTP代理、SSRF防护和按插件隔离的KV。它把插件能力包装成
 `provider.Provider` / `provider.Recognizer` / `provider.Authenticator`。
 
 插件是独立的 Go module：实现 `pluginsdk` 里的几个接口，用 `pluginsdk.Register` 注册即可，
@@ -80,11 +77,11 @@ plugins/*.wasm[.gz]   运行时加载目录（不进版本库）
 
 ```sh
 bash build-plugins.sh              # 构建 netease 到 dist/plugins/netease.wasm.gz
-NAME=example bash build-plugins.sh # 构建其他插件
+NAME=example VERSION_FILE=example.version.json sh build-plugins.sh
 ```
 
 产物用 gzip 压缩（约为原来的 1/4），宿主加载时解压，未压缩的 `.wasm` 同样可以直接加载；
-同一插件只能保留一种格式。脚本同时生成 `dist/plugins/version.json`（版本取自插件 `main.go`
+同一插件只能保留一种格式。脚本在产物目录生成版本文件，`VERSION_FILE` 默认为 `version.json`（版本取自插件 `main.go`
 的 `pluginVersion`，sha256 按压缩文件计算），并把 commit 与构建时间注入 manifest。
 
 底层命令：
@@ -267,6 +264,8 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 - `link_hosts`：`provider.match` 能识别的链接域名（子串匹配）。声明后，像链接的文本只有
   包含其中某个域名时才会调用该插件的 `provider.match`；纯 ID 等不像链接的文本不受影响。
   不声明则每条消息都会调用
+- `auth_fallback`：登录失效时接替搜索和点歌的插件名，填写manifest的 `name`。
+- `youtube_oauth`：由 `youtubemusic` 声明，需同时提供 `auth` 能力，详见第6节。
 - `resources.instances`：插件支持的最大实例数，运维配置超过它时按它截断
 
 ### config_schema
@@ -320,13 +319,26 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 为 `"token"`）。一个插件可同时支持多种方式：按 `mode` 在 `Begin` 里返回不同的 `Type`。
 
 - `Status` 在启动时和之后每30分钟调用一次。网络错误直接返回 error。未登录时，`Manifest.AuthRequired` 为 true 的插件暂停新下载并每2小时提醒管理员，其余插件可继续提供访客服务。
-- `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌曲名、艺人和时长，宿主据此在备用平台匹配同曲。切换最多一次，缓存按实际来源存储。
+- `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌名、艺人和时长。宿主忽略大小写、空白和标点，按歌名及艺人列表逐项匹配，在时长相差不超过1秒的结果中选择最接近的一首。只切换一次。备用来源的缓存未命中时，宿主调用该插件的 `Resolve`，缓存按实际来源存储。
 - `AuthChallenge.ExpiresIn` 指定二维码或链接的有效秒数，默认180秒。
-- `Poll`（二维码、链接）返回 `AuthState`，`State` 为 `AuthWaiting`/`AuthScanned`/`AuthSuccess`/`AuthExpired`。
-- `Submit`（token）返回同样的 `AuthState`；token 无效返回 `AuthExpired`。
+- `Poll`（二维码、链接）返回 `AuthState`。等待确认时使用 `AuthWaiting` 或 `AuthScanned`，成功时返回 `AuthSuccess`，过期时返回 `AuthExpired`。
+- `Submit`（token）返回同样的 `AuthState`。凭据无效时返回 `AuthExpired`。
+- `Poll` 或 `Submit` 确认授权范围不足时返回 `AuthInsufficientScope`。该状态会结束本次登录，宿主保留原有凭据。
 - 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
   `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
 - `Apply` 在已有调用结束后独占插件，依次更新每个常驻实例。所有实例的KV写入在同一事务中提交。任一实例失败时宿主回滚KV并丢弃本轮实例。新实例的 `Init` 会收到最近一次成功广播的 `credential`，优先使用它；重启后从配置或KV恢复。
+
+### YouTube Music的OAuth流程
+
+配置Google Web客户端后，宿主接管 `youtubemusic` 的默认登录和 `oauth` 模式。`token` 模式仍交给插件处理Cookie。
+
+1. 宿主创建有效期3分钟的授权链接，使用PKCE和一次性state校验回调，兑换令牌后调用YouTube Data API的 `channels.list(mine=true)`。
+2. 宿主以 `key=oauth:youtube` 调用插件的 `auth.submit`。插件用候选授权查询登录状态。请求带 `Authorization: Tuneweave YouTube` 标记，宿主仅对发往 `https://music.youtube.com/youtubei/v1/` 的POST请求附加Bearer令牌。
+3. 插件确认已登录后，宿主在应用凭据的事务中保存令牌。常驻实例和新建实例收到的凭据是 `oauth:youtube`。切换到Cookie时，宿主删除当前客户端保存的OAuth令牌。
+
+匿名用户也能搜索。验证时应检查响应中的登录标志。当Data API或YouTube Music返回403且错误原因为 `ACCESS_TOKEN_SCOPE_INSUFFICIENT` 时，登录以 `AuthInsufficientScope` 结束。已登录实例遇到同类错误时，`Status` 返回未登录，业务请求返回 `auth_required`。播放接口返回 `UNPLAYABLE` 且有歌曲信息时，按第5节的 `NoAudio` 处理。
+
+宿主和独立插件的联合测试见[开发指南](../DEVELOPMENT.md)。
 
 ---
 
