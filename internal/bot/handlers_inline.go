@@ -103,18 +103,16 @@ func (a *App) answerInlineSearch(ctx context.Context, query *models.InlineQuery)
 	}
 	const inlineSearchLimit = 10
 	items, err := a.searchTracks(ctx, "", keyword)
-	if err != nil {
-		return err
-	}
 	items = items[:min(len(items), inlineSearchLimit)]
 	if len(items) == 0 {
+		text := a.searchFeedback("", err)
 		return a.answerInline(ctx, query.ID, []models.InlineQueryResult{
 			&models.InlineQueryResultArticle{
 				ID:                  fmt.Sprintf("%d", randomID),
-				Title:               render.NoResults,
-				InputMessageContent: &models.InputTextMessageContent{MessageText: render.NoResults},
+				Title:               text,
+				InputMessageContent: &models.InputTextMessageContent{MessageText: text},
 			},
-		}, 3600, nil)
+		}, 1, nil)
 	}
 	var results []models.InlineQueryResult
 	for i := range items {

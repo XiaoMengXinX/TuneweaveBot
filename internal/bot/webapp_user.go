@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
@@ -120,6 +121,12 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 		}
 		var err error
 		if results, err = a.searchTracks(r.Context(), providerName, keyword); err != nil {
+			if errors.Is(err, provider.ErrAuthRequired) {
+				return nil, &apiError{http.StatusServiceUnavailable, msgProviderLogin}
+			}
+			if errors.Is(err, provider.ErrRateLimited) {
+				return nil, &apiError{http.StatusServiceUnavailable, msgPlatformLimited}
+			}
 			a.log.Errorln(err)
 			return nil, &apiError{http.StatusBadGateway, msgSearchFailed}
 		}

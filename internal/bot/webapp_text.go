@@ -42,7 +42,9 @@ var (
 	msgKeywordTooLong   = webText{"关键词太长", "Keyword is too long"}
 	msgInputKeyword     = webText{render.InputKeyword, "Please enter a keyword"}
 	msgSearchBusy       = webText{"搜索繁忙，请稍后再试", "Search is busy, please try again later"}
-	msgSearchFailed     = webText{"搜索失败，请稍后重试", "Search failed, please try again later"}
+	msgProviderLogin    = webText{"音乐平台登录已失效，请联系管理员", "Music service login expired. Contact the administrator."}
+	msgPlatformLimited  = webText{render.PlatformLimited, "The music service is rate limiting requests. Try again later."}
+	msgSearchFailed     = webText{render.SearchFailed, "Search failed, please try again later"}
 	msgSongNotFound     = webText{"歌曲不存在", "Song not found"}
 	msgMusicBusy        = webText{"上一首歌还在处理中，完成后再点下一首", "Your previous song is still being processed"}
 	msgStatsDays        = webText{"days 须为 7、30 或 90", "days must be 7, 30 or 90"}

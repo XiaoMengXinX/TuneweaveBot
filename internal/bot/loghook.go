@@ -12,6 +12,7 @@ import (
 var expectedErrors = []string{
 	"not enough rights to send",
 	"CHAT_SEND_PLAIN_FORBIDDEN",
+	"CHAT_SEND_AUDIOS_FORBIDDEN",
 	"TOPIC_CLOSED",
 	"message to edit not found",
 	"message to delete not found",
@@ -21,6 +22,7 @@ var expectedErrors = []string{
 // infoErrors 是正常业务结果（如歌曲无版权），降为 info。
 var infoErrors = []string{
 	render.NoAudioLog,
+	render.UploadTooLarge,
 }
 
 // expectedErrorHook 将预期的 Telegram 错误降级为 warning、正常业务结果降级为 info，保留原调用位置

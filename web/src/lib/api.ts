@@ -214,7 +214,7 @@ export interface LoginSession {
 }
 
 export interface LoginState {
-  providers: { name: string; display: string; available: boolean }[]
+  providers: { name: string; display: string; available: boolean; required: boolean }[]
   session: LoginSession | null
   busy: boolean
 }

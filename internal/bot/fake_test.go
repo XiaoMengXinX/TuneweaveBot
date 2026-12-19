@@ -137,7 +137,8 @@ type fakeAuthenticator struct {
 	name string
 }
 
-func (a fakeAuthenticator) Name() string { return a.name }
+func (a fakeAuthenticator) Required() bool { return true }
+func (a fakeAuthenticator) Name() string   { return a.name }
 
 func (a fakeAuthenticator) Status(context.Context) (provider.AuthStatus, error) {
 	return provider.AuthStatus{Authenticated: true}, nil

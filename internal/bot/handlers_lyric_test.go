@@ -27,6 +27,9 @@ func TestLyricFromReplyButton(t *testing.T) {
 			}
 			if _, header, err := r.FormFile("document"); err == nil {
 				document = header.Filename
+				if !strings.Contains(r.FormValue("reply_parameters"), `"allow_sending_without_reply":true`) {
+					t.Error("deleted reply should not prevent sending lyrics")
+				}
 			}
 			caption, parseMode = r.FormValue("caption"), r.FormValue("parse_mode")
 		}

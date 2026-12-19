@@ -40,13 +40,16 @@ const (
 	FetchingLyric    = "正在获取歌词中"
 	DownloadFailed   = "下载失败"
 	SendFailed       = "发送失败"
+	UploadTooLarge   = "音频超过 Telegram Bot API 的 50 MB 上传上限"
+	PlatformLimited  = "音乐平台请求过于频繁，请稍后再试"
+	SearchFailed     = "搜索失败，请稍后重试"
 	ProcessFailed    = "文件处理失败"
 	SearchExpired    = "搜索已失效，请重新搜索"
 	NoMoreResults    = "没有更多结果了"
 	SearchNotOwner   = "只有发起搜索的人可以操作"
 
 	ReplyVoiceFirst     = "请先发送一条包含音乐片段的语音，再回复该语音发送 /recognize。"
-	GuestUsage          = "回复一条网易云音乐分享链接或包含音乐片段的语音，并在回复中 @我，即可发送或识别歌曲。"
+	GuestUsage          = "回复一条音乐分享链接或包含音乐片段的语音，并在回复中 @我，即可发送或识别歌曲。"
 	GuestNoCache        = "歌曲未缓存，请点击下方按钮在 Bot 中获取"
 	Recognizing         = "正在识别音乐，请稍候..."
 	RecognizeNoResult   = "暂未识别到歌曲\n请尝试录制更清晰、稍长一些的音乐片段，再试一次。"
@@ -59,6 +62,7 @@ const (
 	InlineInputKeyword  = "请输入关键词"
 	BotName             = "TuneweaveBot"
 
+	LoginPrivate     = "请在与 bot 的私聊中登录音乐平台"
 	LoginBusy        = "已有登录会话进行中"
 	LoginKeyFailed   = "发起登录失败，请稍后重试"
 	LoginExpired     = "登录已过期，请重新发送 /login"
@@ -92,6 +96,14 @@ func NoAudio(reason string) string {
 		return GetURLFailed
 	}
 	return "无法获取这首歌：" + Escape(reason)
+}
+
+func MatchingTrack(name string) string {
+	return "正在 " + Escape(name) + " 查找同一首歌"
+}
+
+func MatchFailed(name string) string {
+	return "未能在 " + Escape(name) + " 确认同一首歌，请尝试按歌名搜索"
 }
 
 func CookieExpired(provider string) string {
@@ -402,7 +414,7 @@ func PluginLine(displayName, name, version, build string) string {
 func AuthLine(name string, available bool) string {
 	status := "正常"
 	if !available {
-		status = "已失效，新歌下载暂停"
+		status = "未登录"
 	}
 	return fmt.Sprintf("%s: %s", Escape(name), status)
 }

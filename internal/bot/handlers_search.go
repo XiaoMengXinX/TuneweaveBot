@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"math"
 	"strconv"
@@ -24,6 +25,23 @@ const (
 	searchPageCooldown  = 5 * time.Second
 )
 
+func (a *App) searchFeedback(name string, err error) string {
+	if err == nil {
+		return render.NoResults
+	}
+	if errors.Is(err, provider.ErrAuthRequired) {
+		if name == "" {
+			name = a.providers.DefaultName()
+		}
+		return render.CookieExpired(a.providerDisplay(name))
+	}
+	if errors.Is(err, provider.ErrRateLimited) {
+		return render.PlatformLimited
+	}
+	a.log.Errorln(err)
+	return render.SearchFailed
+}
+
 func (a *App) handleSearch(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	m := update.Message
 	args := commandArguments(m)
@@ -40,14 +58,8 @@ func (a *App) handleSearch(ctx context.Context, tg *tgb.Bot, update *models.Upda
 	}
 	providerName, keyword := a.parseProviderArgs(args)
 	text, keyboard, err := a.searchPage(ctx, providerName, keyword, 1)
-	if err != nil {
-		a.log.Errorln(err)
-	}
 	if text == "" {
-		if err := a.editMessage(ctx, m.Chat.ID, msgResult.ID, render.NoResults, nil); err != nil {
-			a.log.Errorln(err)
-		}
-		return
+		text = a.searchFeedback(providerName, err)
 	}
 	if err := a.editMessage(ctx, m.Chat.ID, msgResult.ID, text, keyboard); err != nil {
 		a.log.Errorln(err)
@@ -77,7 +89,7 @@ func (a *App) turnPage(ctx context.Context, msg *models.Message, data string) st
 	}
 	text, keyboard, err := a.searchPage(ctx, providerName, keyword, page)
 	if err != nil {
-		a.log.Errorln(err)
+		return a.searchFeedback(providerName, err)
 	}
 	if text == "" {
 		return render.NoMoreResults
@@ -157,11 +169,11 @@ func searchKey(providerName, keyword string) string {
 }
 
 // searchPage 没有结果时返回空文本
-func (a *App) searchPage(ctx context.Context, providerName, keyword string, page int) (string, models.InlineKeyboardMarkup, error) {
+func (a *App) searchPage(ctx context.Context, providerName, keyword string, page int) (string, models.ReplyMarkup, error) {
 	results, err := a.searchTracks(ctx, providerName, keyword)
 	first := (page - 1) * searchPageSize
 	if err != nil || first >= len(results) {
-		return "", models.InlineKeyboardMarkup{}, err
+		return "", nil, err
 	}
 	items := results[first:min(first+searchPageSize, len(results))]
 	total := (len(results) + searchPageSize - 1) / searchPageSize

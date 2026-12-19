@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -88,23 +89,49 @@ func (c *searchCache) put(key searchCacheKey, items []provider.TrackSummary, now
 	c.entries[key] = searchCacheEntry{items: items, at: now, expires: now.Add(ttl)}
 }
 
+func (a *App) activeSearchKey(key searchCacheKey) searchCacheKey {
+	if !a.auth.CanDownload(key.provider) {
+		if dest := a.authFallback(key.provider); dest != "" {
+			key.provider = dest
+		}
+	}
+	return key
+}
+
 // cachedSearch 返回有效期内已缓存的结果，不发起请求。
 func (a *App) cachedSearch(providerName, keyword string) ([]provider.TrackSummary, bool) {
-	return a.searches.get(a.searchCacheKeyOf(providerName, keyword), time.Now())
+	return a.searches.get(a.activeSearchKey(a.searchCacheKeyOf(providerName, keyword)), time.Now())
 }
 
 // searchTracks 返回关键词的前 searchFetchLimit 条结果，优先取缓存；并发的相同搜索只请求一次。
 // 返回的切片与缓存共享，调用方不得修改。出错的搜索不缓存。
 func (a *App) searchTracks(ctx context.Context, providerName, keyword string) ([]provider.TrackSummary, error) {
 	key := a.searchCacheKeyOf(providerName, keyword)
+	active := a.activeSearchKey(key)
+	items, err := a.searchProvider(ctx, active)
+	if active == key && errors.Is(err, provider.ErrAuthRequired) {
+		if dest := a.authFallback(key.provider); dest != "" {
+			return a.searchProvider(ctx, searchCacheKey{dest, key.keyword})
+		}
+	}
+	return items, err
+}
+
+func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provider.TrackSummary, error) {
 	if items, ok := a.searches.get(key, time.Now()); ok {
 		return items, nil
 	}
 	// 共享的请求不随某一个调用方取消；插件调用本身受 [plugins] call_timeout 限制
 	shared := context.WithoutCancel(ctx)
 	result, err, _ := a.searches.group.Do(key.provider+"\x00"+key.keyword, func() (any, error) {
+		if items, ok := a.searches.get(key, time.Now()); ok {
+			return items, nil
+		}
 		items, _, err := a.providers.Search(shared, key.provider, key.keyword, searchFetchLimit, 0)
 		if err != nil {
+			if errors.Is(err, provider.ErrAuthRequired) {
+				a.pauseDownloads(a.workCtx, key.provider)
+			}
 			return nil, err
 		}
 		items = items[:min(len(items), searchFetchLimit)]

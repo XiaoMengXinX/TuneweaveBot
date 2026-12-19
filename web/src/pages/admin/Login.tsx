@@ -64,6 +64,7 @@ export function Login() {
         <ErrorState error={login.error} onRetry={login.refetch} />
       ) : shown ? (
         <SessionPanel
+          key={shown.id}
           session={shown}
           display={data!.providers.find((p) => p.name === shown.provider)?.display ?? shown.provider}
           onDone={() => setWatching(null)}
@@ -82,17 +83,18 @@ export function Login() {
             </div>
           )}
           {data!.providers.map((p) => {
+            const guest = !p.required && !p.available
             const pending = begin.isPending && begin.variables.provider === p.name
             return (
               <div className="card" key={p.name}>
                 <div className="cell">
                   <div className="cell-main">
                     <div className="cell-title">{p.display}</div>
-                    <div className="cell-sub">{p.available ? t.login.valid : t.login.invalid}</div>
+                    <div className="cell-sub">{p.available ? t.login.valid : guest ? t.login.guest : t.login.invalid}</div>
                   </div>
-                  <span className={`badge ${p.available ? 'ok' : 'danger'}`}>
+                  <span className={`badge ${p.available ? 'ok' : guest ? '' : 'danger'}`}>
                     <i className="dot" />
-                    {p.available ? t.common.loggedIn : t.common.expired}
+                    {p.available ? t.common.loggedIn : guest ? t.login.signedOut : t.common.expired}
                   </span>
                 </div>
                 <div className="btn-row" style={{ padding: '4px 14px 14px' }}>
@@ -129,7 +131,7 @@ function SessionPanel({ session, display, onDone }: { session: LoginSession; dis
   const client = useQueryClient()
   const remain = useCountdown(session.expires_at)
   const cancel = useMutation({
-    mutationFn: () => del('/admin/login'),
+    mutationFn: () => del('/admin/login?id=' + encodeURIComponent(session.id)),
     onSuccess: () => client.invalidateQueries({ queryKey: ['admin', 'login'] }),
     onError: (error) => toast.error(error),
   })
@@ -199,7 +201,7 @@ function TokenForm({
   const client = useQueryClient()
   const [token, setToken] = useState('')
   const submit = useMutation({
-    mutationFn: (value: string) => post('/admin/login/token', { token: value }),
+    mutationFn: (value: string) => post('/admin/login/token', { id: session.id, token: value }),
     onSuccess: () => client.invalidateQueries({ queryKey: ['admin', 'login'] }),
     onError: (error) => toast.error(error),
   })
@@ -221,8 +223,10 @@ function TokenForm({
             {prompt}
           </div>
         )}
-        <textarea
-          className="textarea mono"
+        <input
+          type="password"
+          autoComplete="off"
+          className="text-input mono"
           placeholder={t.login.tokenPlaceholder}
           autoCapitalize="off"
           autoCorrect="off"

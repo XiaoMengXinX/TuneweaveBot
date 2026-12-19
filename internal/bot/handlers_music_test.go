@@ -24,6 +24,12 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
+func TestMusicKeyboardWithoutLink(t *testing.T) {
+	if rows := musicKeyboard(store.SongInfo{SongName: "Track"}, nil).InlineKeyboard; len(rows) != 0 {
+		t.Fatal("Telegram rejects inline buttons without an action")
+	}
+}
+
 func TestMessageRef(t *testing.T) {
 	audioKeyboard := musicKeyboard(store.SongInfo{Provider: "netease", TrackID: "123", SongName: "Song", SongArtists: "Artist", PageURL: songLink(123)}, nil)
 	guestKeyboard := linkKeyboard("网易云音乐", songLink(456))
@@ -187,7 +193,6 @@ func TestResolveAuthRequiredPausesDownloads(t *testing.T) {
 	}
 	testBotURLs.Store(tg, srv.URL)
 	a := newTestApp(tg)
-	a.warnCancels = map[string]context.CancelFunc{}
 	a.musicSem = semaphore.NewWeighted(1)
 	p := newFakeProvider()
 	p.resolveFn = func(context.Context, provider.Ref) (*provider.Track, error) {

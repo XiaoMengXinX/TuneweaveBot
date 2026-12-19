@@ -27,6 +27,16 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
 
+func (a *App) providerAuth(name string) string {
+	if _, ok := a.auth.Get(name); ok && a.auth.Available(name) {
+		return "ok"
+	}
+	if !a.auth.CanDownload(name) {
+		return "expired"
+	}
+	return "none"
+}
+
 func (a *App) apiStatus(r *http.Request, user webapp.User) (any, error) {
 	type providerStatus struct {
 		providerDTO
@@ -34,14 +44,7 @@ func (a *App) apiStatus(r *http.Request, user webapp.User) (any, error) {
 	}
 	providers := []providerStatus{}
 	for _, p := range a.providerDTOs() {
-		status := providerStatus{providerDTO: p, Auth: "none"}
-		if _, ok := a.auth.Get(p.Name); ok {
-			status.Auth = "ok"
-			if !a.auth.Available(p.Name) {
-				status.Auth = "expired"
-			}
-		}
-		providers = append(providers, status)
+		providers = append(providers, providerStatus{providerDTO: p, Auth: a.providerAuth(p.Name)})
 	}
 	total, size, err := a.cacheTotals()
 	if err != nil {
@@ -324,13 +327,7 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			Build:        plugin.BuildLabel(info.Commit, info.BuildTime),
 			Capabilities: nonNil(info.Capabilities), Instances: info.Instances,
 			Default: info.Name == a.providers.DefaultName(), Enabled: true,
-			Updatable: info.Updatable, Path: info.Path, Auth: "none",
-		}
-		if _, ok := a.auth.Get(info.Name); ok {
-			dto.Auth = "ok"
-			if !a.auth.Available(info.Name) {
-				dto.Auth = "expired"
-			}
+			Updatable: info.Updatable, Path: info.Path, Auth: a.providerAuth(info.Name),
 		}
 		plugins = append(plugins, dto)
 	}

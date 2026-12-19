@@ -233,7 +233,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
         search,
       )
     case 'GET /admin/login':
-      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK }], session: login, busy: false } satisfies T.LoginState
+      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK, required: true }], session: login, busy: false } satisfies T.LoginState
     case 'POST /admin/login': {
       const token = data.mode === 'token'
       login = {
@@ -263,7 +263,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
           }, 4000)
         }, 6000)
       }
-      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK }], session: login, busy: false }
+      return { providers: [{ name: 'netease', display: '网易云音乐', available: authOK, required: true }], session: login, busy: false }
     }
     case 'POST /admin/login/token':
       if (login) {

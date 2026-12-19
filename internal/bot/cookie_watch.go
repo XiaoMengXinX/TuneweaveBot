@@ -44,7 +44,7 @@ func (a *App) watchCookie(ctx context.Context) {
 }
 
 func (a *App) pauseDownloads(ctx context.Context, providerName string) {
-	if !a.auth.SetAvailable(providerName, false) {
+	if !a.auth.SetAvailable(providerName, false) || a.auth.CanDownload(providerName) {
 		return
 	}
 	a.log.Warnf("%s 凭据已失效，暂停新歌下载", providerName)
@@ -91,8 +91,8 @@ func (a *App) resumeDownloads(ctx context.Context, providerName string) {
 }
 
 // finishLogin 应用登录凭据。note 是配置写回失败等附加提示，err 非空表示登录未真正生效。
-func (a *App) finishLogin(auth provider.Authenticator, state *provider.AuthState) (note string, err error) {
-	if err := auth.Apply(context.Background(), state.Credential); err != nil {
+func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, state *provider.AuthState) (note string, err error) {
+	if err := auth.Apply(ctx, state.Credential); err != nil {
 		a.log.Errorln(err)
 		return "\n应用凭据失败: " + err.Error(), err
 	}

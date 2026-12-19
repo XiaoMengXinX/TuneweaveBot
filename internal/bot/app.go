@@ -155,13 +155,16 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		}),
 	}
 	if cfg.Bot.Debug {
-		opts = append(opts, tgb.WithDebug())
-		// 日志级别为 debug 时才写入日志文件，否则 SDK 默认只输出到终端
-		if log.IsLevelEnabled(logrus.DebugLevel) {
-			opts = append(opts, tgb.WithDebugHandler(func(format string, args ...any) {
-				log.Debugf("tgbot: "+format, args...)
-			}))
-		}
+		// SDK 原始请求与响应中可能有登录凭据，调试日志只记录方法。
+		opts = append(opts, tgb.WithDebug(), tgb.WithDebugHandler(func(format string, args ...any) {
+			if len(args) == 0 || !strings.HasPrefix(format, "request url:") {
+				return
+			}
+			raw, _ := args[0].(string)
+			if i := strings.LastIndexByte(raw, '/'); i >= 0 {
+				log.Debugf("Telegram Bot API %s", raw[i+1:])
+			}
+		}))
 	}
 	tg, err := tgb.New(cfg.Bot.Token, opts...)
 	if err != nil {

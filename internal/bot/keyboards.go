@@ -28,6 +28,9 @@ func musicKeyboard(songInfo store.SongInfo, track *provider.Track) models.Inline
 			link = track.PageURL
 		}
 	}
+	if link == "" {
+		return emptyKeyboard()
+	}
 	return models.InlineKeyboardMarkup{
 		InlineKeyboard: [][]models.InlineKeyboardButton{
 			{{
@@ -43,6 +46,9 @@ func musicKeyboard(songInfo store.SongInfo, track *provider.Track) models.Inline
 }
 
 func linkKeyboard(providerName, link string) models.InlineKeyboardMarkup {
+	if link == "" {
+		return emptyKeyboard()
+	}
 	return models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{{{
 		Text: fmt.Sprintf("在%s中打开", providerName),
 		URL:  link,

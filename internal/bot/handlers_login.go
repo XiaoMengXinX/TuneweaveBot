@@ -3,8 +3,10 @@ package bot
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"math"
+	"net/http"
 	"strings"
 	"time"
 
@@ -18,14 +20,38 @@ import (
 
 var errLoginCancelled = errors.New("login cancelled")
 
-// loginQRValidity 仅用于倒计时，以服务端过期状态为准
-const loginQRValidity = 3 * time.Minute
+const qrPNGPrefix = "data:image/png;base64,"
+
+func loginQRValidity(challenge *provider.AuthChallenge) time.Duration {
+	if challenge.ExpiresIn > 0 {
+		return time.Duration(challenge.ExpiresIn) * time.Second
+	}
+	return 3 * time.Minute
+}
+
+// 部分平台直接签发二维码图片，重新编码会改变扫码内容。
+func loginPNG(content string) ([]byte, error) {
+	if raw, ok := strings.CutPrefix(content, qrPNGPrefix); ok {
+		data, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil || http.DetectContentType(data) != "image/png" {
+			return nil, errors.New("登录二维码 PNG 无效")
+		}
+		return data, nil
+	}
+	return qrcode.Encode(content, qrcode.High, 512)
+}
 
 // tokenLoginBudget 是 token 登录等待用户回复的超时
 const tokenLoginBudget = 3 * time.Minute
 
 func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	m := update.Message
+	if m.Chat.Type != models.ChatTypePrivate {
+		if _, err := a.reply(ctx, m, render.LoginPrivate); err != nil {
+			a.log.Errorln(err)
+		}
+		return
+	}
 	if !a.loginMu.TryLock() {
 		if _, err := a.reply(ctx, m, render.LoginBusy); err != nil {
 			a.log.Errorln(err)
@@ -87,7 +113,7 @@ func parseLoginArgs(args string) (providerName, mode string) {
 
 // runQRLogin 发送二维码并轮询登录结果。
 func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *models.Message, challenge *provider.AuthChallenge) {
-	png, err := qrcode.Encode(challenge.Content, qrcode.High, 512)
+	png, err := loginPNG(challenge.Content)
 	if err != nil {
 		a.log.Errorln(err)
 		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
@@ -95,10 +121,12 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		}
 		return
 	}
+	validity := loginQRValidity(challenge)
+	expiresAt := time.Now().Add(validity)
 	photo, err := a.tg.SendPhoto(ctx, &tgb.SendPhotoParams{
 		ChatID:          m.Chat.ID,
 		Photo:           &models.InputFileUpload{Filename: "login-qr.png", Data: bytes.NewReader(png)},
-		Caption:         render.LoginQRCaption(int(loginQRValidity / time.Second)),
+		Caption:         render.LoginQRCaption(int(validity / time.Second)),
 		ParseMode:       models.ParseModeHTML,
 		ReplyParameters: &models.ReplyParameters{MessageID: m.ID},
 		ReplyMarkup:     cancelLoginKeyboard(),
@@ -122,7 +150,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		})
 		return err
 	}
-	a.pollQRLogin(ctx, auth, challenge.Key, func(ev loginEvent) {
+	a.pollQRLogin(ctx, auth, challenge.Key, expiresAt, func(ev loginEvent) {
 		text, markup := ev.text(), emptyKeyboard()
 		switch ev.state {
 		case loginWaiting:
@@ -177,6 +205,9 @@ func (a *App) runTokenLogin(ctx context.Context, auth provider.Authenticator, m 
 // submitToken 提交 token 并在校验通过后应用凭据，返回终态。
 func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key, token string) loginEvent {
 	state, err := auth.Submit(ctx, key, token)
+	if ctx.Err() != nil {
+		return loginAbortEvent(ctx)
+	}
 	if err != nil {
 		a.log.Errorln(err)
 		return loginEvent{state: loginCheckFailed}
@@ -184,7 +215,7 @@ func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key,
 	if state.State != provider.AuthSuccess {
 		return loginEvent{state: loginFailed}
 	}
-	note, err := a.finishLogin(auth, state)
+	note, err := a.finishLogin(ctx, auth, state)
 	if err != nil {
 		return loginEvent{state: loginFailed, note: note}
 	}
@@ -344,29 +375,20 @@ func (a *App) handleCallbackCancelLogin(ctx context.Context, tg *tgb.Bot, update
 }
 
 // pollQRLogin 轮询扫码结果并通过 report 上报进展，直到会话进入终态。
-func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key string, report func(loginEvent)) {
+func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key string, expiresAt time.Time, report func(loginEvent)) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	countdown := time.NewTicker(10 * time.Second)
 	defer countdown.Stop()
-	expiresAt := time.Now().Add(loginQRValidity)
-	deadline := time.After(5 * time.Minute) // 二维码约 3 分钟过期，此处兜底
-	// 803 可能不带昵称，保留 802 的昵称
+	ctx, cancel := context.WithDeadline(ctx, expiresAt)
+	defer cancel()
 	var scannedNick string
 	var scanned bool
 	var failures int
 	for {
 		select {
 		case <-ctx.Done():
-			switch cause := context.Cause(ctx); {
-			case errors.Is(cause, errLoginCancelled):
-				report(loginEvent{state: loginCancelled})
-			case errors.Is(cause, ErrReload):
-				report(loginEvent{state: loginReloading})
-			}
-			return
-		case <-deadline:
-			report(loginEvent{state: loginExpired})
+			report(loginAbortEvent(ctx))
 			return
 		case <-countdown.C:
 			if !scanned {
@@ -375,6 +397,10 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 			}
 		case <-ticker.C:
 			state, err := auth.Poll(ctx, key)
+			if ctx.Err() != nil {
+				report(loginAbortEvent(ctx))
+				return
+			}
 			if err != nil {
 				failures++
 				if failures >= 10 {
@@ -396,7 +422,7 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 				if state.Nickname == "" {
 					state.Nickname = scannedNick
 				}
-				note, err := a.finishLogin(auth, state)
+				note, err := a.finishLogin(ctx, auth, state)
 				if err != nil {
 					report(loginEvent{state: loginFailed, note: note})
 					return

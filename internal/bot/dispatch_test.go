@@ -24,6 +24,10 @@ func newTestBot(t *testing.T) (*tgb.Bot, *requestRecorder) {
 	rec := &requestRecorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.add(r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/deleteMessage") {
+			_, _ = w.Write([]byte("{\"ok\":true,\"result\":true}"))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	}))
@@ -82,6 +86,8 @@ func newTestApp(tg *tgb.Bot) *App {
 	}
 	return &App{
 		cfg:          cfg,
+		workCtx:      context.Background(),
+		warnCancels:  map[string]context.CancelFunc{},
 		tg:           tg,
 		me:           &models.User{ID: 1, Username: "testbot"},
 		usernames:    []string{"testbot"},

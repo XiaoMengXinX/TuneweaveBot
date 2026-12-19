@@ -58,18 +58,16 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 	if ref == nil {
 		items, err := a.searchTracks(ctx, providerName, query)
-		if err != nil {
-			a.log.Errorln(err)
-		}
 		if len(items) == 0 {
-			if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, render.NoResults, nil); err != nil {
+			text := a.searchFeedback(providerName, err)
+			if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, text, nil); err != nil {
 				a.log.Errorln(err)
 			}
 			return
 		}
 		ref = &items[0].Ref
 	}
-	if ref.Sub != "" {
+	if ref.Sub == "program" {
 		if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, render.LrcNoProgram, nil); err != nil {
 			a.log.Errorln(err)
 		}
@@ -92,7 +90,7 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	params := &tgb.SendDocumentParams{
 		ChatID:          source.Chat.ID,
 		Document:        &models.InputFileUpload{Filename: fileName, Data: strings.NewReader(lyric.LRC)},
-		ReplyParameters: &models.ReplyParameters{MessageID: source.ID},
+		ReplyParameters: &models.ReplyParameters{MessageID: source.ID, AllowSendingWithoutReply: true},
 	}
 	if text := textx.LrcText(lyric.LRC); text != "" {
 		params.Caption = render.LyricCaption(text)

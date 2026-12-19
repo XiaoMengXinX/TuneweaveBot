@@ -103,6 +103,9 @@ func (a *App) pluginStatusText() string {
 			status.Auth = "正常"
 			if !a.auth.Available(info.Name) {
 				status.Auth = "已失效，新歌下载暂停"
+				if a.auth.CanDownload(info.Name) {
+					status.Auth = "未登录，可匿名使用"
+				}
 			}
 		}
 		items = append(items, status)

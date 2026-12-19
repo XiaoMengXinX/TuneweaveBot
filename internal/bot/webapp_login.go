@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/skip2/go-qrcode"
-
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
@@ -15,6 +13,7 @@ import (
 // webLogin 是从面板发起的登录会话，结束后保留终态供页面读取。字段由 webState.loginMu 保护。
 type webLogin struct {
 	id        string
+	owner     int64
 	provider  string
 	kind      string // qr | link | token
 	key       string // 轮询或提交 key
@@ -22,6 +21,7 @@ type webLogin struct {
 	qr        string // qr：二维码 PNG 的 data URL
 	expiresAt time.Time
 	event     loginEvent
+	submitted bool
 	token     chan string
 	cancel    context.CancelCauseFunc
 }
@@ -37,17 +37,19 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 		Name      string `json:"name"`
 		Display   string `json:"display"`
 		Available bool   `json:"available"`
+		Required  bool   `json:"required"`
 	}
 	names := a.auth.Names()
 	providers := make([]authDTO, 0, len(names))
 	for _, name := range names {
-		providers = append(providers, authDTO{Name: name, Display: a.providerDisplay(name), Available: a.auth.Available(name)})
+		auth, _ := a.auth.Get(name)
+		providers = append(providers, authDTO{Name: name, Display: a.providerDisplay(name), Available: a.auth.Available(name), Required: auth.Required()})
 	}
 
 	var session map[string]any
 	active := false
 	a.web.loginMu.Lock()
-	if s := a.web.login; s != nil {
+	if s := a.web.login; s != nil && s.owner == user.ID {
 		active = !s.event.terminal()
 		session = map[string]any{
 			"id":         s.id,
@@ -99,6 +101,7 @@ func (a *App) apiLoginBegin(r *http.Request, user webapp.User) (any, error) {
 
 	sessCtx, cancel := context.WithCancelCause(a.workCtx)
 	session.cancel = cancel
+	session.owner = user.ID
 	a.setLoginCancel(cancel)
 	a.web.loginMu.Lock()
 	a.web.login = session
@@ -129,16 +132,16 @@ func (a *App) beginWebLogin(ctx context.Context, auth provider.Authenticator, mo
 	case "token":
 		session.expiresAt = time.Now().Add(tokenLoginBudget)
 	case "link":
-		session.expiresAt = time.Now().Add(loginQRValidity)
+		session.expiresAt = time.Now().Add(loginQRValidity(challenge))
 	default:
-		png, err := qrcode.Encode(challenge.Content, qrcode.Medium, 512)
+		png, err := loginPNG(challenge.Content)
 		if err != nil {
 			return nil, err
 		}
 		session.kind = "qr"
 		session.content = ""
-		session.qr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
-		session.expiresAt = time.Now().Add(loginQRValidity)
+		session.qr = qrPNGPrefix + base64.StdEncoding.EncodeToString(png)
+		session.expiresAt = time.Now().Add(loginQRValidity(challenge))
 	}
 	session.key = challenge.Key
 	return session, nil
@@ -147,7 +150,7 @@ func (a *App) beginWebLogin(ctx context.Context, auth provider.Authenticator, mo
 func (a *App) runWebLogin(ctx context.Context, auth provider.Authenticator, session *webLogin) {
 	report := func(ev loginEvent) { a.setWebLoginEvent(session, ev) }
 	if session.kind != "token" {
-		a.pollQRLogin(ctx, auth, session.key, report)
+		a.pollQRLogin(ctx, auth, session.key, session.expiresAt, report)
 		return
 	}
 	select {
@@ -160,16 +163,15 @@ func (a *App) runWebLogin(ctx context.Context, auth provider.Authenticator, sess
 	}
 }
 
-// activeWebLogin 返回进行中的面板登录会话。
-func (a *App) activeWebLogin() (*webLogin, bool) {
-	a.web.loginMu.Lock()
-	defer a.web.loginMu.Unlock()
+// activeWebLogin 在持有 loginMu 时检查会话归属和状态。
+func (a *App) activeWebLogin(id string, owner int64) (*webLogin, bool) {
 	s := a.web.login
-	return s, s != nil && !s.event.terminal()
+	return s, s != nil && s.id == id && s.owner == owner && !s.event.terminal() && time.Now().Before(s.expiresAt)
 }
 
 func (a *App) apiLoginToken(r *http.Request, user webapp.User) (any, error) {
 	var req struct {
+		ID    string `json:"id"`
 		Token string `json:"token"`
 	}
 	if err := decodeBody(r, &req); err != nil {
@@ -178,20 +180,24 @@ func (a *App) apiLoginToken(r *http.Request, user webapp.User) (any, error) {
 	if req.Token == "" {
 		return nil, badRequest(msgTokenEmpty)
 	}
-	session, ok := a.activeWebLogin()
+	a.web.loginMu.Lock()
+	defer a.web.loginMu.Unlock()
+	session, ok := a.activeWebLogin(req.ID, user.ID)
 	if !ok || session.kind != "token" {
 		return nil, conflict(msgLoginNoSession)
 	}
-	select {
-	case session.token <- req.Token:
-	default:
+	if session.submitted {
 		return nil, conflict(msgTokenSubmitted)
 	}
+	session.submitted = true
+	session.token <- req.Token
 	return nil, nil
 }
 
 func (a *App) apiLoginCancel(r *http.Request, user webapp.User) (any, error) {
-	session, ok := a.activeWebLogin()
+	a.web.loginMu.Lock()
+	defer a.web.loginMu.Unlock()
+	session, ok := a.activeWebLogin(r.URL.Query().Get("id"), user.ID)
 	if !ok {
 		return nil, conflict(msgLoginNoSession)
 	}
