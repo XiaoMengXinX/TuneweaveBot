@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,10 +56,11 @@ func (c *searchCache) get(key searchCacheKey, now time.Time) ([]provider.TrackSu
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok || !now.Before(entry.expires) {
+	if ok && !now.Before(entry.expires) {
+		delete(c.entries, key)
 		return nil, false
 	}
-	return entry.items, true
+	return entry.items, ok
 }
 
 // put 写入结果，没有结果时按 searchEmptyTTL 缓存。
@@ -134,7 +136,9 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 			}
 			return nil, err
 		}
-		items = items[:min(len(items), searchFetchLimit)]
+		if len(items) > searchFetchLimit {
+			items = slices.Clone(items[:searchFetchLimit])
+		}
 		a.searches.put(key, items, time.Now())
 		return items, nil
 	})

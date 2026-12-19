@@ -51,13 +51,14 @@ func (a *App) answerInlineMusic(ctx context.Context, query *models.InlineQuery, 
 	id := inlineID(query.ID)
 	// 缓存键是规范歌曲，节目等子资源须先归一，否则查不到缓存或命中错误歌曲
 	lookup := ref
+	var err error
 	if ref.Sub != "" {
-		if canonical, err := a.providers.Canonicalize(ctx, ref); err == nil {
-			lookup = canonical
-		}
+		lookup, err = a.providers.Canonicalize(ctx, ref)
 	}
-	if songInfo, ok := a.store.GetByRef(lookup.Provider, lookup.ID); ok && songInfo.FileID != "" && songInfo.SongName != "" {
-		return a.answerInline(ctx, query.ID, []models.InlineQueryResult{a.cachedMusicResult(id, songInfo, nil)}, 3600, nil)
+	if err == nil {
+		if songInfo, ok := a.store.GetByRef(lookup.Provider, lookup.ID); ok && songInfo.FileID != "" && songInfo.SongName != "" {
+			return a.answerInline(ctx, query.ID, []models.InlineQueryResult{a.cachedMusicResult(id, songInfo, nil)}, 3600, nil)
+		}
 	}
 	return a.answerInline(ctx, query.ID, []models.InlineQueryResult{
 		&models.InlineQueryResultArticle{
