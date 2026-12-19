@@ -104,6 +104,8 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 `[plugins] instances`，默认 2），再以 manifest 的 `resources.instances` 为上限，最多 16。
 单个实例的内存上限取 `[plugins.<name>] memory_mb`，未设置时用 `[plugins] memory_mb`（默认 128）。
 
+宿主在实例分配、扩容和释放时更新每个插件的线性内存计数。`/plugin` 和管理面板读取同一份计数，包含常驻与临时实例，排除预留地址空间、编译缓存和宿主缓冲区。插件内部GC释放对象后，已分配的WASM页仍计入总量，直到实例销毁。
+
 `provider.resolve` 与 `recognizer.recognize` 是重任务，不占用常驻池：每次调用都新建一个
 临时实例（执行 `init` 后调用），结束即销毁。全局同时进行的重任务数受 `[download]
 concurrency` 限制。这样下载再多也不会挡住搜索、翻页等轻量调用，重任务的峰值内存也随
@@ -194,6 +196,9 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
 | `Searcher` | `Search(c, keyword, limit, offset)` | `/search` 与面板搜索 |
+| `LocalizedSearcher` | `SearchLocale(c, keyword, limit, offset, locale)` | 按指定语言搜索，返回类型同 `Search` |
+| `RecordingProvider` | `Recording(c, ref, locale)` | 按ID核对录音信息，返回类型同 `Metadata` |
+| `ReleaseProvider` | `Release(c, ref, locale)` | 按ID获取发行方署名、日期和封面，返回 `*Track` 和 `error` |
 | `LyricsProvider` | `Lyrics(c, ref)` | 歌词 |
 | `MetadataProvider` | `Metadata(c, ref)` | 只取展示用元数据 |
 | `Canonicalizer` | `Canonicalize(c, ref)` | 把节目、电台等子资源归一成可缓存的歌曲 `ref`，未实现时原样返回 |
@@ -209,9 +214,13 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 - `Metadata`：用于 Guest Mode 等只需要展示信息的场景。未实现时宿主回退到 `Resolve`；
   `Resolve` 代价高（如需下载解密）的插件应当实现它。
 
+`provider.search` 调用 `Search`。`provider.search_locale` 通过 `locale` 指定语言并调用 `SearchLocale`，语言只对本次请求和对应分页生效。`provider.recording` 接收 `ref` 和 `locale`，返回同一ID的 `track`。语言使用BCP 47标签，空字符串表示默认语言。
+
+`provider.release` 同样接收 `ref` 和 `locale`，返回的 `track` 需包含相同的 `provider` 和 `id`、带版本的歌名、艺人列表及毫秒时长。有发行日期时将 `YYYY-MM-DD` 写入 `extra.release_date`，有封面时在 `cover_url` 提供小尺寸缩略图。以上接口均为可选接口，缺少实现时SDK返回 `unsupported`。核对录音只读元数据，不调用 `Resolve`。
+
 对应的 action 名（`plugin-call` 与 `plugintest` 里使用）：`manifest`、`init`、
-`provider.match`、`provider.canonicalize`、`provider.resolve`、`provider.metadata`、
-`provider.search`、`provider.lyrics`、`recognizer.recognize`、`auth.status`、`auth.begin`、
+`provider.match`、`provider.canonicalize`、`provider.resolve`、`provider.metadata`、`provider.recording`、`provider.release`、
+`provider.search`、`provider.search_locale`、`provider.lyrics`、`recognizer.recognize`、`auth.status`、`auth.begin`、
 `auth.poll`、`auth.submit`、`auth.apply`。
 
 ### Manifest
@@ -276,7 +285,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 字段：`key`（`^[a-z0-9][a-z0-9_]*$`）、`type`（`string`/`int`/`bool`）、
 `default`（可选，类型须与 `type` 一致）、`comment`（可选注释）、`secret`
-（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`instances`、`memory_mb`、`proxy` 由宿主
+（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy` 由宿主
 解释，不能用作配置项的 `key`。宿主不校验配置项的业务语义，那是插件在 `Init` 里的事
 （例如音质枚举、降级逻辑）。插件用 `c.Config(&cfg)` 读取自己的配置段。
 
@@ -313,16 +322,21 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | `Type` | 交互 | 需要实现 |
 | --- | --- | --- |
 | `AuthQR` | `Content` 可传扫码文本或 `data:image/png;base64,...` 原图，宿主轮询 `Poll` | `Authenticator` + `AuthPoller` |
-| `AuthLink` | 宿主把 `Content` 作为链接发出，轮询 `Poll` | `Authenticator` + `AuthPoller` |
+| `AuthLink` | 宿主提供授权链接，Telegram同时展示二维码，轮询 `Poll` | `Authenticator` + `AuthPoller` |
 | `AuthToken` | 宿主提示用户回复消息发送 token，收到后调 `Submit` | `Authenticator` + `AuthSubmitter` |
 
-`/login <provider>` 用默认交互；`/login <provider> token` 请求 token 交互（`Begin` 的 `mode`
+`/login` 从已启用且支持登录的插件中选择平台。`/login <provider>` 用默认交互；`/login <provider> token` 请求 token 交互（`Begin` 的 `mode`
 为 `"token"`）。一个插件可同时支持多种方式：按 `mode` 在 `Begin` 里返回不同的 `Type`。
 
-- `Status` 在启动时和之后每30分钟调用一次。网络错误直接返回 error。未登录时，`Manifest.AuthRequired` 为 true 的插件暂停新下载并每2小时提醒管理员，其余插件可继续提供访客服务。
-- `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌名、艺人和时长。宿主忽略大小写、空白和标点，按歌名及艺人列表逐项匹配，在时长相差不超过1秒的结果中选择最接近的一首。只切换一次。备用来源的缓存未命中时，宿主调用该插件的 `Resolve`，缓存按实际来源存储。
+- `auth_check` 默认开启。宿主在启动时、开启检测时和每30分钟调用 `Status`。网络错误直接返回 error，宿主保留上次结果。只有确认未登录时才返回 `Authenticated: false`。
+- `Manifest.AuthRequired` 决定未登录时是否暂停该插件的新下载。支持匿名访问的插件需要自行处理过期凭据。管理员提醒由 `auth_notify` 独立控制，默认开启，未登录时每2小时提醒一次。
+- `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌名、艺人和时长。每次点歌只切换一次，上传缓存按实际来源存储。
+  - 宿主先查完整标题，双语标题还可拆分为译名和原名检索。未匹配时，根据歌名、艺人或首条时长相符的候选选择 `zh-TW`、`ja` 或 `ko`，重新获取原曲的本地化信息，先核对已有候选，仍未命中时再按该语言搜索。
+  - 比对时忽略大小写、空白和标点，合并标题里的合作艺人，核对完整署名，顺序可不同。保留Live、Remix等版本标记。优先选择时差在1秒内的候选，其次比较完整歌名和时差。时差超过1秒且不超过3秒时，可用备用插件的 `Recording` 复核，最终时差仍须在1秒内。
+  - 搜索结果省略署名或重制年份时，用发行说明核对版本和艺人。Spotify只显示前10位艺人且顺序吻合，或乐队名仅相差冠词时，额外比对封面。双方都有发行日期时，日期也须一致。
+  - 成功的录音映射在内存中保留1小时，最多256条。原曲和备用平台共同决定缓存键，`ResolveData` 只在当前请求内使用。
 - `AuthChallenge.ExpiresIn` 指定二维码或链接的有效秒数，默认180秒。
-- `Poll`（二维码、链接）返回 `AuthState`。等待确认时使用 `AuthWaiting` 或 `AuthScanned`，成功时返回 `AuthSuccess`，过期时返回 `AuthExpired`。
+- `Poll`（二维码、链接）返回 `AuthState`。等待确认时使用 `AuthWaiting` 或 `AuthScanned`，成功时返回 `AuthSuccess`，过期时返回 `AuthExpired`。确认后需要重新登录时，返回 `CodeAuthRequired` 结束轮询，避免重复兑换一次性票据。
 - `Submit`（token）返回同样的 `AuthState`。凭据无效时返回 `AuthExpired`。
 - 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
   `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
@@ -337,7 +351,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | 方法 | 说明 |
 | --- | --- |
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
-| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`instances`/`memory_mb`/`proxy`） |
+| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`memory_mb`/`proxy`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
 | `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |
 | `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
