@@ -88,6 +88,7 @@ func newTestApp(tg *tgb.Bot) *App {
 	return &App{
 		cfg:          cfg,
 		workCtx:      context.Background(),
+		pollCtx:      context.Background(),
 		musicSem:     semaphore.NewWeighted(int64(cfg.Download.Concurrency)),
 		warnCancels:  map[string]context.CancelFunc{},
 		tg:           tg,

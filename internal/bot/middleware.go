@@ -9,11 +9,14 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
+func (a *App) asyncMiddleware(next tgb.HandlerFunc) tgb.HandlerFunc {
+	return func(ctx context.Context, tg *tgb.Bot, update *models.Update) {
+		a.inflight.Go(func() { next(ctx, tg, update) })
+	}
+}
+
 func (a *App) recoverMiddleware(next tgb.HandlerFunc) tgb.HandlerFunc {
 	return func(ctx context.Context, tg *tgb.Bot, update *models.Update) {
-		// 登记在途 handler，退出/重载时等它们结束再关闭 store 与插件
-		a.inflight.Add(1)
-		defer a.inflight.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				a.log.Errorf("panic: %v\n%s", r, debug.Stack())

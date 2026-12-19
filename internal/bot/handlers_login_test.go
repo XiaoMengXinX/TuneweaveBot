@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/auth"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
 
@@ -66,4 +69,43 @@ func TestWebLoginSubmission(t *testing.T) {
 	if _, err := a.apiLoginCancel(req, webapp.User{ID: 42}); err != nil || context.Cause(ctx) != errLoginCancelled {
 		t.Fatal("owner could not cancel")
 	}
+}
+
+type waitingLogin struct {
+	fakeAuthenticator
+	started chan struct{}
+}
+
+func (w waitingLogin) Begin(ctx context.Context, mode string) (*provider.AuthChallenge, error) {
+	close(w.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestReloadCancelsWebLoginBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestApp(nil)
+		a.pollCtx, a.reload = context.WithCancelCause(a.workCtx)
+		defer a.reload(nil)
+		login := waitingLogin{fakeAuthenticator{name: "demo"}, make(chan struct{})}
+		a.auth = auth.New(login)
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/login", strings.NewReader(`{"provider":"demo"}`))
+		done := make(chan error, 1)
+		go func() {
+			_, err := a.apiLoginBegin(req, webapp.User{ID: 42})
+			done <- err
+		}()
+		<-login.started
+		a.requestReload()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err == nil || !a.loginMu.TryLock() {
+				t.Fatal("expected canceled login to release the login lock")
+			}
+			a.loginMu.Unlock()
+		default:
+			t.Fatal("reload left login initialization running")
+		}
+	})
 }

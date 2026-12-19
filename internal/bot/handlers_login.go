@@ -74,7 +74,7 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		return
 	}
 
-	challenge, err := auth.Begin(ctx, mode)
+	challenge, err := auth.Begin(a.pollCtx, mode)
 	if err != nil {
 		a.log.Errorln(err)
 		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
@@ -83,7 +83,7 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		return
 	}
 
-	sessCtx, cancelSession := context.WithCancelCause(ctx)
+	sessCtx, cancelSession := context.WithCancelCause(a.pollCtx)
 	defer cancelSession(nil)
 	a.setLoginCancel(cancelSession)
 	defer a.setLoginCancel(nil)

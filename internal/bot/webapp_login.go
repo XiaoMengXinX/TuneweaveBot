@@ -92,23 +92,24 @@ func (a *App) apiLoginBegin(r *http.Request, user webapp.User) (any, error) {
 	if !a.loginMu.TryLock() {
 		return nil, conflict(msgLoginBusy)
 	}
-	session, err := a.beginWebLogin(r.Context(), auth, req.Mode)
+	sessCtx, cancel := context.WithCancelCause(a.pollCtx)
+	stop := context.AfterFunc(r.Context(), func() { cancel(r.Context().Err()) })
+	session, err := a.beginWebLogin(sessCtx, auth, req.Mode)
+	stop()
 	if err != nil {
+		cancel(nil)
 		a.loginMu.Unlock()
 		a.log.Errorln(err)
 		return nil, &apiError{http.StatusBadGateway, msgLoginBeginFailed}
 	}
 
-	sessCtx, cancel := context.WithCancelCause(a.workCtx)
 	session.cancel = cancel
 	session.owner = user.ID
-	a.setLoginCancel(cancel)
 	a.web.loginMu.Lock()
 	a.web.login = session
 	a.web.loginMu.Unlock()
 	a.goInflight(func(context.Context) {
 		defer a.loginMu.Unlock()
-		defer a.setLoginCancel(nil)
 		defer cancel(nil)
 		a.runWebLogin(sessCtx, auth, session)
 	})

@@ -73,6 +73,7 @@ type App struct {
 	warnCancels   map[string]context.CancelFunc // provider -> 告警循环取消函数
 	usernames     []string                      // bot 的全部有效用户名，主用户名在前
 	uploadClient  *http.Client                  // 流式上传音频用，超时同 [bot] upload_timeout
+	pollCtx       context.Context               // 停止轮询时同时结束交互式登录
 	reload        context.CancelCauseFunc       // 停止接收新消息并触发重载
 	workCtx       context.Context               // handler 使用的 context，重载时不取消，进程退出时取消
 	updateMu      sync.Mutex                    // 保护 updateOffers
@@ -87,7 +88,6 @@ type App struct {
 }
 
 // Run 阻塞运行 bot，返回 true 表示需重载配置
-// Cookie 缺失或失效时引导扫码登录，超时则停止
 func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Logger, build BuildInfo, client *http.Client) (reloadRequested bool, err error) {
 	cacheDir := "./cache"
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
@@ -102,7 +102,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	// 重载只停止轮询，在途 handler 继续使用 runCtx 直到完成
+	// 重载时停止轮询和定时检查，在途 handler 继续使用 runCtx。
 	pollCtx, stopPolling := context.WithCancelCause(runCtx)
 	defer stopPolling(nil)
 
@@ -134,6 +134,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		warnCancels:  map[string]context.CancelFunc{},
 		tokenWaiters: map[surfaceKey]chan string{},
 		uploadClient: &http.Client{Timeout: cfg.Bot.UploadTimeout.D()},
+		pollCtx:      pollCtx,
 		reload:       stopPolling,
 		workCtx:      runCtx,
 		updateOffers: map[string]updateOffer{},
@@ -145,7 +146,9 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		tgb.WithSkipGetMe(), // 统一在下方 GetMe 校验
 		tgb.WithAllowedUpdates(tgb.AllowedUpdates{"message", "callback_query", "inline_query", "guest_message"}), // 避免沿用服务端设置而漏收回调
 
-		tgb.WithMiddlewares(a.recoverMiddleware),
+		// SDK 等待同步登记完成后才会结束轮询，业务仍异步执行。
+		tgb.WithNotAsyncHandlers(),
+		tgb.WithMiddlewares(a.asyncMiddleware, a.recoverMiddleware),
 		tgb.WithDefaultHandler(a.handleDefault),
 		tgb.WithErrorsHandler(func(err error) {
 			// 停止或重载时中断的轮询请求不是错误
@@ -190,25 +193,24 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		}
 		a.setupWebAppEntry(runCtx)
 	}
-	a.checkCredentials(runCtx)
+	a.checkCredentials(pollCtx)
 	a.notifyRollbacks(runCtx)
-	go a.watchCookie(pollCtx)
-	go a.watchPluginUpdates(pollCtx)
+	var watchers sync.WaitGroup
+	watchers.Go(func() { a.watchCookie(pollCtx) })
+	watchers.Go(func() { a.watchPluginUpdates(pollCtx) })
 	tg.Start(pollCtx)
 
-	// 等在途 handler 结束再由 defer 关闭 store 与插件，避免用到已关闭的资源。
-	// 重载时让当前任务正常完成；进程退出时 handler 已随 runCtx 取消，只需短暂等待。
 	reload := runCtx.Err() == nil && errors.Is(context.Cause(pollCtx), ErrReload)
-	// 面板服务先停：它不再接收请求之后，才不会有新的在途任务登记进来
+	timeout := exitDrainTimeout
 	if reload {
 		log.Infoln("已停止接收新消息，等待当前任务完成后重载")
-		stopWebApp(reloadDrainTimeout)
-		a.waitInflight(reloadDrainTimeout)
-		return true, nil
+		timeout = reloadDrainTimeout
 	}
-	stopWebApp(exitDrainTimeout)
-	a.waitInflight(exitDrainTimeout)
-	return false, nil
+	// 面板请求也会登记在途任务，先停止接收请求再等待。
+	stopWebApp(timeout)
+	a.waitInflight(timeout)
+	watchers.Wait()
+	return reload, nil
 }
 
 // 重载、退出前等待在途任务的上限。
@@ -220,11 +222,6 @@ const (
 // requestReload 停止接收新消息，在途任务完成后重新加载配置与插件。
 // 进行中的登录会话依赖新消息或长时间等待，直接结束。
 func (a *App) requestReload() {
-	a.loginCancelMu.Lock()
-	if a.loginCancel != nil {
-		a.loginCancel(ErrReload)
-	}
-	a.loginCancelMu.Unlock()
 	a.reload(ErrReload)
 }
 
