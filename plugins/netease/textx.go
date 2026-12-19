@@ -6,99 +6,99 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-var (
-	reg1   = regexp.MustCompile(`(.*)song\?id=`)
-	reg2   = regexp.MustCompile(`(.*)song/`)
-	regP1  = regexp.MustCompile(`(.*)program\?id=`)
-	regP2  = regexp.MustCompile(`(.*)program/`)
-	regP3  = regexp.MustCompile(`(.*)dj\?id=`)
-	regP4  = regexp.MustCompile(`(.*)dj/`)
-	reg3   = regexp.MustCompile(`\?(.*)`)
-	reg4   = regexp.MustCompile("&(.*)")
-	reg5   = regexp.MustCompile("/(.*)")
-	regInt = regexp.MustCompile(`\d+`)
-	regURL = regexp.MustCompile(`(http|https)://[\w\-]+(\.[\w\-]+)+([\w\-.,@?^=%&:/~+#]*[\w\-@?^=%&/~+#])?`)
-)
+// 保留 URL 边界，避免把分享文案、相邻链接里的数字拼进 ID。
+var linkPattern = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.\-]*://|(?:[\w-]+\.)+[\w-]+/)[\w.\-@?^=%&:/~+#]*`)
 
-func containsMusicLink(text string) bool {
-	return strings.Contains(text, "music.163.com") ||
-		strings.Contains(text, "163cn.tv") ||
-		strings.Contains(text, "163cn.link")
-}
-
-func containsSongLink(text string) bool {
-	return strings.Contains(text, "song") ||
-		strings.Contains(text, "program") ||
-		strings.Contains(text, "dj")
-}
-
-func containsShortLink(text string) bool {
-	return strings.Contains(text, "163cn.tv") || strings.Contains(text, "163cn.link")
-}
-
-// resolveShortLink 只取第一次跳转的 Location，失败时原样返回。
-func resolveShortLink(client *http.Client, text string) string {
-	messageText := strings.NewReplacer("\n", "", " ", "").Replace(text)
-	musicURL := regURL.FindStringSubmatch(messageText)
-	if len(musicURL) == 0 {
-		return text
+func positiveID(value string) int {
+	id, err := strconv.Atoi(value)
+	if err != nil || id <= 0 {
+		return 0
 	}
-	u, err := url.Parse(musicURL[0])
-	if err != nil || (u.Host != "163cn.tv" && u.Host != "163cn.link") {
-		return text
+	return id
+}
+
+func matchLink(text string) *pluginsdk.Ref {
+	if !strings.Contains(text, "163") {
+		return nil
 	}
+	for _, raw := range linkPattern.FindAllString(text, -1) {
+		raw = strings.TrimRight(raw, ".:")
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !webURL(u) {
+			continue
+		}
+		switch strings.ToLower(u.Host) {
+		case "163cn.tv", "163cn.link":
+			u = resolveShortLink(client.http, u)
+			if u == nil {
+				continue
+			}
+		}
+		if ref := musicLinkRef(u); ref != nil {
+			return ref
+		}
+	}
+	return nil
+}
+
+func webURL(u *url.URL) bool {
+	return u.User == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// 只读取短链的第一次跳转，目标与普通链接走相同的校验。
+func resolveShortLink(client *http.Client, u *url.URL) *url.URL {
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Get(musicURL[0])
+	resp, err := c.Get(u.String())
 	if err != nil {
-		return text
+		return nil
 	}
 	defer resp.Body.Close()
-	return resp.Header.Get("Location")
+	location, err := resp.Location()
+	if err != nil || !webURL(location) {
+		return nil
+	}
+	return location
 }
 
-func parseMusicID(text string) int {
-	messageText := strings.NewReplacer("\n", "", " ", "").Replace(text)
-	if musicURL := regURL.FindStringSubmatch(messageText); len(musicURL) != 0 {
-		if strings.Contains(musicURL[0], "song") {
-			ur, _ := url.Parse(musicURL[0])
-			if musicID, _ := strconv.Atoi(ur.Query().Get("id")); musicID != 0 {
-				return musicID
-			}
+func musicLinkRef(u *url.URL) *pluginsdk.Ref {
+	host := strings.ToLower(u.Hostname())
+	if host != "music.163.com" && !strings.HasSuffix(host, ".music.163.com") {
+		return nil
+	}
+	// 网页版把路由和参数放在 # 后，移动版还可能带 /m/ 前缀。
+	path := strings.Trim(u.Path, "/")
+	if (path == "" || path == "m") && u.Fragment != "" {
+		route, err := url.Parse(u.EscapedFragment())
+		if err != nil || route.Host != "" || route.Scheme != "" {
+			return nil
 		}
+		path = strings.Trim(route.Path, "/")
+		u = route
 	}
-	musicID, _ := strconv.Atoi(linkTestMusic(messageText))
-	return musicID
-}
-
-func parseProgramID(text string) int {
-	messageText := strings.NewReplacer("\n", "", " ", "").Replace(text)
-	if programURL := regURL.FindStringSubmatch(messageText); len(programURL) != 0 {
-		if strings.Contains(programURL[0], "program") {
-			ur, _ := url.Parse(programURL[0])
-			if id, _ := strconv.Atoi(ur.Query().Get("id")); id != 0 {
-				return id
-			}
-		}
+	path = strings.TrimPrefix(path, "m/")
+	kind, value, _ := strings.Cut(path, "/")
+	if value == "" || (kind == "song" && value == "media/outer/url") {
+		value = u.Query().Get("id")
 	}
-	programID, _ := strconv.Atoi(linkTestProgram(messageText))
-	return programID
-}
-
-func extractInt(text string) string {
-	matchArr := regInt.FindStringSubmatch(text)
-	if len(matchArr) == 0 {
-		return ""
+	id := positiveID(value)
+	if id == 0 {
+		return nil
 	}
-	return matchArr[0]
-}
-
-func linkTestMusic(text string) string {
-	return extractInt(reg5.ReplaceAllString(reg4.ReplaceAllString(reg3.ReplaceAllString(reg2.ReplaceAllString(reg1.ReplaceAllString(text, ""), ""), ""), ""), ""))
-}
-
-func linkTestProgram(text string) string {
-	return extractInt(reg5.ReplaceAllString(reg4.ReplaceAllString(reg3.ReplaceAllString(regP4.ReplaceAllString(regP3.ReplaceAllString(regP2.ReplaceAllString(regP1.ReplaceAllString(text, ""), ""), ""), ""), ""), ""), ""))
+	switch kind {
+	case "song":
+		ref := songRef(id)
+		ref.URL = songURL(id)
+		return ref
+	case "program", "dj":
+		return &pluginsdk.Ref{Provider: providerName, ID: strconv.Itoa(id), Sub: "program", URL: programURL(id), PageURL: programURL(id)}
+	}
+	return nil
 }

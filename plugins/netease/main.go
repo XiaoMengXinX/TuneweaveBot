@@ -102,6 +102,10 @@ func (provider) Canonicalize(_ *pluginsdk.Context, ref pluginsdk.Ref) (pluginsdk
 	return canonicalize(ref)
 }
 
+func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
+	return metadata(ref)
+}
+
 func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	track, err := resolve(ref)
 	if track != nil {
@@ -110,8 +114,8 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 	return track, err
 }
 
-func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
-	return client.SearchSongs(keyword, limit, offset)
+func (provider) Search(c *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+	return client.SearchSongs(c, keyword, limit, offset)
 }
 
 func (provider) Lyrics(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {

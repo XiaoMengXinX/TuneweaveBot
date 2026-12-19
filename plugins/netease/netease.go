@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ type apiClient struct {
 	level  string
 	http   *http.Client
 	now    func() time.Time
-	// limitedUntil[i] 是 searchEndpoints[i] 冷却结束的时间
+	// 命中本实例的冷却时间时省去一次KV查询。
 	limitedUntil [len(searchEndpoints)]time.Time
 }
 
@@ -53,6 +54,10 @@ func (c *apiClient) requestData() utils.RequestData {
 		data.Cookies = []*http.Cookie{{Name: "MUSIC_U", Value: c.musicU}}
 	}
 	return data
+}
+
+func (c *apiClient) SongDetail(musicID int) (types.SongsDetailData, error) {
+	return api.GetSongDetail(c.requestData(), []int{musicID})
 }
 
 func (c *apiClient) SongDetailAndURL(musicID int) (types.SongsDetailData, types.SongsURLData, error) {
@@ -131,25 +136,32 @@ func isRateLimitCode(code int) bool {
 	return code == 405 || code == 406
 }
 
-func (c *apiClient) searchAvailable(i int, now time.Time) bool {
-	return now.After(c.limitedUntil[i])
+func (c *apiClient) searchAvailable(ctx *pluginsdk.Context, i int, now time.Time) bool {
+	if now.Before(c.limitedUntil[i]) {
+		return false
+	}
+	value, found, err := ctx.KVGet(searchCooldownKey(i))
+	if err != nil || !found {
+		return true
+	}
+	until, err := strconv.ParseInt(string(value), 10, 64)
+	return err != nil || now.UnixMilli() >= until
 }
 
-func (c *apiClient) coolDown(i int, now time.Time) {
-	c.limitedUntil[i] = now.Add(searchCooldown)
+func searchCooldownKey(i int) string {
+	return "search_cooldown_" + strconv.Itoa(i)
 }
 
 // SearchSongs 依次尝试各搜索接口，只有遇到风控才换下一个，并让被限的接口冷却一段时间；
 // 网络错误与其他错误码直接返回。全部接口都在冷却时仍尝试最后一个接口。
-func (c *apiClient) SearchSongs(keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+func (c *apiClient) SearchSongs(ctx *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
 	cfg := api.SearchSongConfig{Keyword: keyword, Limit: limit, Offset: offset}
 	data := c.requestData()
-	now := c.now()
 	var lastErr error
 	tried := false
 	for i, endpoint := range searchEndpoints {
 		last := i == len(searchEndpoints)-1
-		if !c.searchAvailable(i, now) && (tried || !last) {
+		if (tried || !last) && !c.searchAvailable(ctx, i, c.now()) {
 			continue
 		}
 		tried = true
@@ -164,7 +176,19 @@ func (c *apiClient) SearchSongs(keyword string, limit, offset int) ([]pluginsdk.
 		if !isRateLimitCode(code) {
 			return nil, 0, lastErr
 		}
-		c.coolDown(i, now)
+		until := c.now().Add(searchCooldown)
+		c.limitedUntil[i] = until
+		key := searchCooldownKey(i)
+		for {
+			raw, _, err := ctx.KVGet(key)
+			previous, _ := strconv.ParseInt(string(raw), 10, 64)
+			if err != nil || previous >= until.UnixMilli() {
+				break
+			}
+			if ok, err := ctx.KVCompareAndSwap(key, raw, []byte(strconv.FormatInt(until.UnixMilli(), 10))); err != nil || ok {
+				break
+			}
+		}
 	}
 	return nil, 0, pluginsdk.Fail(pluginsdk.CodeRateLimited, lastErr.Error())
 }

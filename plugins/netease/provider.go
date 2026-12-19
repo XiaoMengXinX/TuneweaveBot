@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"path"
 	"strconv"
@@ -18,30 +20,10 @@ func programURL(id int) string  { return fmt.Sprintf("https://music.163.com/prog
 
 func match(text string) *pluginsdk.Ref {
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	if id, err := strconv.Atoi(text); err == nil && id > 0 {
+	if id := positiveID(text); id != 0 {
 		return songRef(id)
 	}
-	if !containsMusicLink(text) {
-		return nil
-	}
-	if containsShortLink(text) {
-		text = resolveShortLink(client.http, text)
-	}
-	if !containsSongLink(text) {
-		return nil
-	}
-	if id := parseMusicID(text); id != 0 {
-		ref := songRef(id)
-		ref.URL = songURL(id)
-		return ref
-	}
-	if id := parseProgramID(text); id != 0 {
-		return &pluginsdk.Ref{Provider: providerName, ID: strconv.Itoa(id), Sub: "program", URL: programURL(id), PageURL: programURL(id)}
-	}
-	return nil
+	return matchLink(text)
 }
 
 func songRef(id int) *pluginsdk.Ref {
@@ -56,7 +38,7 @@ func songRef(id int) *pluginsdk.Ref {
 func canonicalize(ref pluginsdk.Ref) (pluginsdk.Ref, error) {
 	if ref.Sub != "program" {
 		ref.Provider = providerName
-		if id, err := strconv.Atoi(ref.ID); err == nil && id > 0 {
+		if id := positiveID(ref.ID); id != 0 {
 			if ref.PageURL == "" {
 				ref.PageURL = songPageURL(id)
 			}
@@ -66,26 +48,124 @@ func canonicalize(ref pluginsdk.Ref) (pluginsdk.Ref, error) {
 		}
 		return ref, nil
 	}
-	programID, err := strconv.Atoi(ref.ID)
-	if err != nil || programID <= 0 {
-		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid program id "+ref.ID)
-	}
-	prog, err := client.ProgramDetail(programID)
+	programID := positiveID(ref.ID)
+	song, err := programSong(programID)
 	if err != nil {
 		return pluginsdk.Ref{}, err
 	}
-	songID := prog.Program.MainSong.ID
-	if songID == 0 {
-		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("program %d has no main song", programID))
+	data, err := json.Marshal(song)
+	if err != nil {
+		return pluginsdk.Ref{}, err
 	}
-	return pluginsdk.Ref{
-		Provider:  providerName,
-		ID:        strconv.Itoa(songID),
-		Sub:       strconv.Itoa(programID), // 记下来源节目，供 resolve 用节目详情补全歌曲元数据
-		URL:       ref.URL,
-		PageURL:   songPageURL(songID),
-		ShareText: songURL(songID),
-	}, nil
+	canonical := songRef(song.ID)
+	canonical.Sub = strconv.Itoa(programID)
+	canonical.URL = ref.URL
+	canonical.ResolveData = string(data)
+	return *canonical, nil
+}
+
+// ResolveData 只传递 song/detail 可能缺少的字段和用于核对的主歌 ID。
+type programFields struct {
+	ID       int             `json:"id"`
+	Name     string          `json:"name,omitempty"`
+	Duration int             `json:"duration,omitempty"`
+	Album    string          `json:"album,omitempty"`
+	Cover    string          `json:"cover,omitempty"`
+	Artists  []programArtist `json:"artists,omitempty"`
+}
+
+type programArtist struct {
+	ID   int    `json:"id,omitempty"`
+	Name string `json:"name"`
+}
+
+func programSong(programID int) (*programFields, error) {
+	if programID == 0 {
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid program id")
+	}
+	prog, err := client.ProgramDetail(programID)
+	if err != nil {
+		return nil, err
+	}
+	p := &prog.Program
+	if p.MainSong.ID <= 0 {
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("program %d has no main song", programID))
+	}
+	song := &programFields{
+		ID:       p.MainSong.ID,
+		Name:     cmp.Or(p.MainSong.Name, p.Name),
+		Duration: p.MainSong.Duration,
+		Album:    p.Name,
+		Cover:    p.CoverURL,
+	}
+	for _, a := range p.MainSong.Artists {
+		song.Artists = append(song.Artists, programArtist{ID: a.ID, Name: a.Name})
+	}
+	if len(song.Artists) == 0 && p.Dj.Nickname != "" {
+		song.Artists = append(song.Artists, programArtist{Name: p.Dj.Nickname})
+	}
+	return song, nil
+}
+
+func (p *programFields) fill(song *types.SongDetailData) {
+	song.Id = cmp.Or(song.Id, p.ID)
+	song.Name = cmp.Or(song.Name, p.Name)
+	song.Dt = cmp.Or(song.Dt, p.Duration)
+	song.Al.Name = cmp.Or(song.Al.Name, p.Album)
+	song.Al.PicUrl = cmp.Or(song.Al.PicUrl, p.Cover)
+	if !hasArtistNames(song.Ar) {
+		song.Ar = nil
+		for _, a := range p.Artists {
+			song.Ar = append(song.Ar, songArtist{Id: a.ID, Name: a.Name})
+		}
+	}
+}
+
+// 与 types.SongDetailData.Ar 的元素类型保持一致。
+type songArtist = struct {
+	Id    int           `json:"id"`
+	Name  string        `json:"name"`
+	Tns   []interface{} `json:"tns"`
+	Alias []interface{} `json:"alias"`
+}
+
+// 旧宿主会丢弃 ResolveData，只有缺字段时才需要再取节目详情。
+func songFromDetail(ref pluginsdk.Ref, detail types.SongsDetailData, needCover bool) (*types.SongDetailData, error) {
+	programID := positiveID(ref.Sub)
+	var song types.SongDetailData
+	if len(detail.Songs) != 0 {
+		song = detail.Songs[0]
+	} else if programID == 0 {
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "song "+ref.ID)
+	}
+	if programID == 0 || (song.Name != "" && song.Dt != 0 && song.Al.Name != "" &&
+		hasArtistNames(song.Ar) && (!needCover || song.Al.PicUrl != "")) {
+		return &song, nil
+	}
+
+	id := positiveID(ref.ID)
+	fields := new(programFields)
+	if ref.ResolveData == "" || json.Unmarshal([]byte(ref.ResolveData), fields) != nil || fields.ID != id {
+		var err error
+		fields, err = programSong(programID)
+		if err != nil {
+			return nil, err
+		}
+		if fields.ID != id {
+			return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "program main song changed")
+		}
+	}
+	fields.fill(&song)
+	return &song, nil
+}
+
+func hasArtistNames(artists []songArtist) bool {
+	for _, a := range artists {
+		if a.Name != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // noAudioReason 把网易云 song/url 的 code 与 fee 转成给用户看的原因。
@@ -116,44 +196,76 @@ func coverURL(pic string) string {
 	return pic + sep + "param=" + coverSize
 }
 
+func metadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
+	if ref.Sub == "program" {
+		fields, err := programSong(positiveID(ref.ID))
+		if err != nil {
+			return nil, err
+		}
+		var song types.SongDetailData
+		fields.fill(&song)
+		ref.Sub = ref.ID
+		return songSummary(ref, song), nil
+	}
+	musicID := positiveID(ref.ID)
+	if musicID == 0 {
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
+	}
+	detail, err := client.SongDetail(musicID)
+	if err != nil {
+		return nil, err
+	}
+	song, err := songFromDetail(ref, detail, false)
+	if err != nil {
+		return nil, err
+	}
+	return songSummary(ref, *song), nil
+}
+
 // resolve 在歌曲无可用音源时返回元数据与 *pluginsdk.NoAudio，宿主据此保留元数据。
 func resolve(ref pluginsdk.Ref) (*pluginsdk.Track, error) {
-	musicID, err := strconv.Atoi(ref.ID)
-	if err != nil || musicID <= 0 {
+	musicID := positiveID(ref.ID)
+	if musicID == 0 {
 		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
 	}
 	detail, urlData, err := client.SongDetailAndURL(musicID)
 	if err != nil {
 		return nil, err
 	}
-	// Sub 为来源节目 ID（canonicalize 写入）：节目主歌曲的 song/detail 常缺专辑/封面，
-	// 用节目详情补全。
-	if programID, perr := strconv.Atoi(ref.Sub); perr == nil && programID > 0 {
-		prog, derr := client.ProgramDetail(programID)
-		if derr != nil {
-			return nil, derr
-		}
-		enrichFromProgram(&detail, &prog)
-		track, err := trackFromSong(ref, detail.Songs[0], urlData)
-		track.PageURL = programURL(programID)
-		return track, err
+	song, err := songFromDetail(ref, detail, true)
+	if err != nil {
+		return nil, err
 	}
-	if len(detail.Songs) == 0 {
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("song %d", musicID))
+	return trackFromSong(ref, *song, urlData)
+}
+
+func songSummary(ref pluginsdk.Ref, song types.SongDetailData) *pluginsdk.TrackSummary {
+	link := songRef(song.Id)
+	link.URL = ref.URL
+	if programID := positiveID(ref.Sub); programID != 0 {
+		link.Sub = ref.Sub
+		link.PageURL = programURL(programID)
 	}
-	return trackFromSong(ref, detail.Songs[0], urlData)
+	return &pluginsdk.TrackSummary{
+		Ref:        *link,
+		Title:      song.Name,
+		Artists:    artistNames(song),
+		Album:      song.Al.Name,
+		DurationMS: song.Dt,
+	}
 }
 
 func trackFromSong(ref pluginsdk.Ref, song types.SongDetailData, urlData types.SongsURLData) (*pluginsdk.Track, error) {
+	summary := songSummary(ref, song)
 	track := &pluginsdk.Track{
-		Ref:          pluginsdk.Ref{Provider: providerName, ID: strconv.Itoa(song.Id), URL: ref.URL},
-		Title:        song.Name,
-		Artists:      artistNames(song),
-		Album:        song.Al.Name,
-		DurationMS:   song.Dt,
+		Ref:          pluginsdk.Ref{Provider: providerName, ID: summary.ID, URL: ref.URL},
+		Title:        summary.Title,
+		Artists:      summary.Artists,
+		Album:        summary.Album,
+		DurationMS:   summary.DurationMS,
 		CoverURL:     coverURL(song.Al.PicUrl),
-		PageURL:      songPageURL(song.Id),
-		ShareText:    songURL(song.Id),
+		PageURL:      summary.PageURL,
+		ShareText:    summary.ShareText,
 		ProviderName: displayName,
 		TagFormat:    pluginsdk.TagFormatNetease163Key,
 		Download: pluginsdk.DownloadPolicy{
@@ -164,17 +276,13 @@ func trackFromSong(ref pluginsdk.Ref, song types.SongDetailData, urlData types.S
 			ForceMultiThread: true,
 		},
 	}
-	url := types.SongURLData{}
+	url := types.SongURLData{Code: urlData.Code}
 	if len(urlData.Data) != 0 {
 		url = urlData.Data[0]
 	}
 	track.TagPayload = marker.CreateMarker(song, url)
-	if len(urlData.Data) == 0 || urlData.Data[0].Url == "" {
-		code, fee := urlData.Code, 0
-		if len(urlData.Data) != 0 {
-			code, fee = urlData.Data[0].Code, urlData.Data[0].Fee
-		}
-		return track, &pluginsdk.NoAudio{Code: code, Fee: fee, Reason: noAudioReason(code, fee)}
+	if url.Url == "" {
+		return track, &pluginsdk.NoAudio{Code: url.Code, Fee: url.Fee, Reason: noAudioReason(url.Code, url.Fee)}
 	}
 	track.AudioURL = url.Url
 	track.Size = int64(url.Size)
@@ -207,13 +315,7 @@ func searchSongDataToSummaries(result types.SearchSongData) []pluginsdk.TrackSum
 func cloudSearchDataToSummaries(result types.CloudSearchSongData) []pluginsdk.TrackSummary {
 	items := make([]pluginsdk.TrackSummary, 0, len(result.Result.Songs))
 	for _, song := range result.Result.Songs {
-		items = append(items, pluginsdk.TrackSummary{
-			Ref:        *songRef(song.Id),
-			Title:      song.Name,
-			Artists:    artistNames(song),
-			Album:      song.Al.Name,
-			DurationMS: song.Dt,
-		})
+		items = append(items, *songSummary(pluginsdk.Ref{}, song))
 	}
 	return items
 }
@@ -222,8 +324,8 @@ func lyrics(ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
 	if ref.Sub == "program" {
 		return nil, pluginsdk.Fail(pluginsdk.CodeUnsupported, "programs have no lyrics")
 	}
-	musicID, err := strconv.Atoi(ref.ID)
-	if err != nil || musicID <= 0 {
+	musicID := positiveID(ref.ID)
+	if musicID == 0 {
 		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
 	}
 	lyric, detail, err := client.LyricAndDetail(musicID)
@@ -260,72 +362,4 @@ func urlBase(rawURL string) string {
 		rawURL = rawURL[:i]
 	}
 	return path.Base(rawURL)
-}
-
-// 以下别名必须与 types.SongDetailData 的字段类型一致
-type songArtist = struct {
-	Id    int           `json:"id"`
-	Name  string        `json:"name"`
-	Tns   []interface{} `json:"tns"`
-	Alias []interface{} `json:"alias"`
-}
-
-type songAlbum = struct {
-	Id     int           `json:"id"`
-	Name   string        `json:"name"`
-	PicUrl string        `json:"picUrl"`
-	Tns    []interface{} `json:"tns"`
-	PicStr string        `json:"pic_str"`
-	Pic    int           `json:"pic"`
-}
-
-func enrichFromProgram(detail *types.SongsDetailData, prog *types.ProgramDetailData) {
-	p := prog.Program
-	if len(detail.Songs) == 0 {
-		detail.Songs = []types.SongDetailData{{
-			Id:   p.MainSong.ID,
-			Name: p.MainSong.Name,
-			Dt:   p.MainSong.Duration,
-			Al:   songAlbum{Name: p.Name, PicUrl: p.CoverURL},
-		}}
-	}
-	song := &detail.Songs[0]
-	if song.Name == "" {
-		song.Name = p.MainSong.Name
-	}
-	if song.Name == "" {
-		song.Name = p.Name
-	}
-	if song.Dt == 0 {
-		song.Dt = p.MainSong.Duration
-	}
-	if song.Al.Name == "" {
-		song.Al.Name = p.Name
-	}
-	if song.Al.PicUrl == "" {
-		song.Al.PicUrl = p.CoverURL
-	}
-	if !hasArtistNames(song.Ar) {
-		song.Ar = programArtists(prog)
-	}
-}
-
-func hasArtistNames(artists []songArtist) bool {
-	for _, a := range artists {
-		if a.Name != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func programArtists(prog *types.ProgramDetailData) []songArtist {
-	var artists []songArtist
-	for _, a := range prog.Program.MainSong.Artists {
-		artists = append(artists, songArtist{Id: a.ID, Name: a.Name})
-	}
-	if len(artists) == 0 && prog.Program.Dj.Nickname != "" {
-		artists = append(artists, songArtist{Name: prog.Program.Dj.Nickname})
-	}
-	return artists
 }

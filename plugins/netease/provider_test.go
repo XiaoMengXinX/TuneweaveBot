@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	marker "github.com/XiaoMengXinX/163KeyMarker"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -28,32 +31,75 @@ func jsonResponse(body string) *http.Response {
 }
 
 func TestMatch(t *testing.T) {
-	setTestClient(t, func(*http.Request) (*http.Response, error) {
-		t.Error("Match 不应发起网络请求")
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected request %s", r.URL)
 		return nil, http.ErrNotSupported
 	})
+	song := &pluginsdk.Ref{Provider: providerName, ID: "456", URL: songURL(456), PageURL: songPageURL(456), ShareText: songURL(456)}
+	program := &pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}
 	for _, tt := range []struct {
 		text string
 		want *pluginsdk.Ref
 	}{
-		{text: "123", want: &pluginsdk.Ref{Provider: providerName, ID: "123", PageURL: songPageURL(123), ShareText: songURL(123)}},
-		{text: "https://music.163.com/song?id=456&userid=1", want: &pluginsdk.Ref{Provider: providerName, ID: "456", URL: songURL(456), PageURL: songPageURL(456), ShareText: songURL(456)}},
-		{text: "https://music.163.com/#/song?id=789", want: &pluginsdk.Ref{Provider: providerName, ID: "789", URL: songURL(789), PageURL: songPageURL(789), ShareText: songURL(789)}},
-		{text: "https://music.163.com/program?id=2061", want: &pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
-		{text: "https://music.163.com/dj?id=2061", want: &pluginsdk.Ref{Provider: providerName, ID: "2061", Sub: "program", URL: programURL(2061), PageURL: programURL(2061)}},
-		{text: "雨き声残響"},
-		{text: "0"},
-		{text: ""},
+		{"123", &pluginsdk.Ref{Provider: providerName, ID: "123", PageURL: songPageURL(123), ShareText: songURL(123)}},
+		{"https://music.163.com/song?id=456&userid=1", song},
+		{"https://music.163.com/#/song?id=456", song},
+		{"第42首 https://music.163.com/song/456?userid=9 2026", song},
+		{"2024年分享 music.163.com/m/song?user=8&id=456。", song},
+		{"https://example.org/song?id=1 https://y.music.163.com/#/song/456", song},
+		{"https://music.163.com/program?id=2061", program},
+		{"https://music.163.com/dj?id=2061", program},
+		{"第12期 https://music.163.com/program/2061?userid=1", program},
+		{"song 12 https://music.163.com/#/program?foo=song&id=2061", program},
+		{"第3期\nhttps://music.163.com/m/dj?userid=87&id=2061 999", program},
+		{"2025 https://music.163.com/#/dj/2061", program},
+		{"https://music.163.com/m/#/program?id=2061", program},
+		{"https://music.163.com/%zz https://music.163.com/dj/2061", program},
+		{"123 https://music.163.com/dj?id=0", nil},
+		{"123 https://music.163.com/song?id=-1", nil},
+		{"123 https://music.163.com/playlist?id=321&from=song", nil},
+		{"123 https://music.163.com.evil.example/song?id=5", nil},
+		{"123 https://notmusic.163.com/song/9", nil},
+		{"123 https://music.163.com/song/%zz?id=5", nil},
+		{"123 https://music.163.com:bad/program?id=5", nil},
+		{"123 https://music.163.com/#/dj?id=%zz", nil},
+		{"123 https://music.163.com/song/123abc", nil},
+		{"123 https://music.163.com/song?userid=123", nil},
+		{"雨き声残響", nil},
+		{"0", nil},
+		{"", nil},
 	} {
-		ref := match(tt.text)
-		if tt.want == nil {
-			if ref != nil {
-				t.Errorf("match(%q) = %+v, want nil", tt.text, ref)
-			}
-			continue
+		if got := match(tt.text); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("match(%q) = %+v, want %+v", tt.text, got, tt.want)
 		}
-		if ref == nil || *ref != *tt.want {
-			t.Errorf("match(%q) = %+v, want %+v", tt.text, ref, tt.want)
+	}
+}
+
+func TestMatchShortLink(t *testing.T) {
+	for _, tt := range []struct {
+		link, location string
+		want           *pluginsdk.Ref
+	}{
+		{"https://163cn.tv/a1", "https://music.163.com/song/123", &pluginsdk.Ref{Provider: providerName, ID: "123", URL: songURL(123), PageURL: songPageURL(123), ShareText: songURL(123)}},
+		{"https://163cn.link/b2", "https://music.163.com/#/dj?user=4&id=789", &pluginsdk.Ref{Provider: providerName, ID: "789", Sub: "program", URL: programURL(789), PageURL: programURL(789)}},
+		{"https://163cn.tv/c3", "https://other.example/program?id=5", nil},
+		{"https://163cn.tv/d4", "https://music.163.com/song/%zz", nil},
+	} {
+		var calls int
+		setTestClient(t, func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.String() != tt.link {
+				t.Fatalf("unexpected request %s", r.URL)
+			}
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {tt.location}},
+				Body:       http.NoBody,
+			}, nil
+		})
+		ref := match("第42首 https://example.org/1 " + tt.link + " 2026")
+		if calls != 1 || !reflect.DeepEqual(ref, tt.want) {
+			t.Errorf("match(%q) = %+v, want %+v, calls = %d", tt.link, ref, tt.want, calls)
 		}
 	}
 }
@@ -74,6 +120,127 @@ func TestCanonicalize(t *testing.T) {
 	}
 	if _, err := canonicalize(pluginsdk.Ref{ID: "bad", Sub: "program"}); err == nil {
 		t.Error("invalid program id should fail")
+	}
+}
+
+func TestMetadata(t *testing.T) {
+	host := plugintest.New(t)
+	var paths []string
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		return jsonResponse(`{"code":200,"songs":[{"id":123,"name":"Song","dt":2000,"ar":[{"name":"A"}],"al":{"name":"Album"}}]}`), nil
+	})
+	for _, ref := range []pluginsdk.Ref{{ID: "123"}, {ID: "123", Sub: "2061"}} {
+		paths = nil
+		var result struct{ Track pluginsdk.TrackSummary }
+		if err := host.Call("provider.metadata", map[string]any{"ref": ref}, nil, &result); err != nil {
+			t.Fatal(err)
+		}
+		item := result.Track
+		if strings.Join(paths, ",") != "/eapi/v3/song/detail" {
+			t.Errorf("metadata paths = %v", paths)
+		}
+		page := songPageURL(123)
+		if ref.Sub != "" {
+			page = programURL(2061)
+		}
+		if item.ID != "123" || item.Title != "Song" || item.Album != "Album" || item.DurationMS != 2000 ||
+			strings.Join(item.Artists, "/") != "A" || item.PageURL != page || item.ShareText != songURL(123) {
+			t.Errorf("metadata = %+v", item)
+		}
+	}
+}
+
+func TestMetadataProgram(t *testing.T) {
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/eapi/dj/program/detail" {
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		return jsonResponse(`{"code":200,"program":{"id":2061,"name":"Radio","dj":{"nickname":"DJ"},"mainSong":{"id":123,"name":"Song","duration":1234}}}`), nil
+	})
+	item, err := metadata(pluginsdk.Ref{ID: "2061", Sub: "program"})
+	if err != nil || item.ID != "123" || item.Sub != "2061" || item.Title != "Song" || item.Album != "Radio" ||
+		item.DurationMS != 1234 || strings.Join(item.Artists, "/") != "DJ" || item.PageURL != programURL(2061) {
+		t.Fatalf("metadata = %+v, %v", item, err)
+	}
+}
+
+func TestProgramResolveData(t *testing.T) {
+	host := plugintest.New(t)
+	var programs int
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/eapi/dj/program/detail":
+			programs++
+			return jsonResponse(`{"program":{"id":2061,"name":"Radio","coverUrl":"https://p1/cover.jpg","description":"unused","mainSong":{"id":123,"name":"Song","duration":2000,"artists":[{"id":9,"name":"DJ","briefDesc":"unused"}]}}}`), nil
+		case "/eapi/v3/song/detail":
+			return jsonResponse(`{"songs":[]}`), nil
+		default:
+			return jsonResponse(`{"/api/v3/song/detail":{"songs":[{"id":123,"name":"Original"}]},"/api/song/enhance/player/url/v1":{"data":[{"url":"https://m8/1.mp3"}]}}`), nil
+		}
+	})
+	ref, err := canonicalize(pluginsdk.Ref{ID: "2061", Sub: "program"})
+	if err != nil || !json.Valid([]byte(ref.ResolveData)) || strings.Contains(ref.ResolveData, "unused") {
+		t.Fatalf("canonicalize = %+v, %v", ref, err)
+	}
+	var result struct{ Track pluginsdk.TrackSummary }
+	if err := host.Call("provider.metadata", map[string]any{"ref": ref}, nil, &result); err != nil {
+		t.Fatal(err)
+	}
+	item := result.Track
+	if item.ResolveData != "" || item.ID != "123" || item.Title != "Song" || item.Album != "Radio" ||
+		item.DurationMS != 2000 || strings.Join(item.Artists, "/") != "DJ" || item.PageURL != programURL(2061) {
+		t.Errorf("metadata = %+v", item)
+	}
+	track, err := resolve(ref)
+	if err != nil || track.ResolveData != "" || track.Title != "Original" || track.Album != "Radio" ||
+		track.DurationMS != 2000 || strings.Join(track.Artists, "/") != "DJ" || track.CoverURL != "https://p1/cover.jpg?param=1000y1000" {
+		t.Fatalf("resolve = %+v, %v", track, err)
+	}
+	if programs != 1 {
+		t.Errorf("program requests = %d, want 1", programs)
+	}
+}
+
+func TestMetadataProgramFallback(t *testing.T) {
+	var programs int
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/eapi/dj/program/detail":
+			programs++
+			return jsonResponse(`{"program":{"id":2061,"name":"Radio","mainSong":{"id":123}}}`), nil
+		case "/eapi/v3/song/detail":
+			return jsonResponse(`{"songs":[]}`), nil
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+			return nil, http.ErrNotSupported
+		}
+	})
+	for _, data := range []string{"", "{", `{"id":456,"name":"Other"}`} {
+		programs = 0
+		item, err := metadata(pluginsdk.Ref{ID: "123", Sub: "2061", ResolveData: data})
+		if err != nil || item.ID != "123" || item.Title != "Radio" || item.ResolveData != "" || programs != 1 {
+			t.Errorf("metadata(%q) = %+v, %v, program requests = %d", data, item, err, programs)
+		}
+	}
+	_, err := metadata(pluginsdk.Ref{ID: "456", Sub: "2061"})
+	var pe *pluginsdk.Error
+	if !errors.As(err, &pe) || pe.Code != pluginsdk.CodeNotFound {
+		t.Errorf("changed program song: got %v, want not_found", err)
+	}
+}
+
+func TestResolveCompleteProgramSong(t *testing.T) {
+	setTestClient(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/eapi/dj/program/detail" {
+			t.Fatal("unexpected program request")
+		}
+		return jsonResponse(`{"/api/v3/song/detail":{"songs":[{"id":123,"name":"Song","dt":2000,"ar":[{"name":"A"}],"al":{"name":"Album","picUrl":"https://p1/a.jpg"}}]},"/api/song/enhance/player/url/v1":{"data":[]}}`), nil
+	})
+	track, err := resolve(pluginsdk.Ref{ID: "123", Sub: "2061"})
+	var noAudio *pluginsdk.NoAudio
+	if !errors.As(err, &noAudio) || track.PageURL != programURL(2061) || track.ShareText != songURL(123) {
+		t.Fatalf("resolve = %+v, %v", track, err)
 	}
 }
 
@@ -161,7 +328,7 @@ func TestSearch(t *testing.T) {
 		return jsonResponse(`{"code":200,"result":{"songCount":1,"songs":[{"id":123,"name":"Song","duration":1000,"artists":[{"name":"A"},{"name":"B"}],"album":{"name":"Album"}}]}}`), nil
 	})
 	client.SetMUSICU("user-music-u")
-	items, total, err := client.SearchSongs("keyword", 10, 0)
+	items, total, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0)
 	if err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("search = %+v, %d, %v", items, total, err)
 	}
@@ -178,6 +345,7 @@ func TestSearch(t *testing.T) {
 }
 
 func TestSearchFallbackEndpoints(t *testing.T) {
+	plugintest.New(t)
 	var paths []string
 	setTestClient(t, func(r *http.Request) (*http.Response, error) {
 		paths = append(paths, r.URL.Path)
@@ -193,9 +361,8 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 	})
 	now := time.Unix(1_800_000_000, 0)
 	client.now = func() time.Time { return now }
-	client.SetMUSICU("user-music-u")
 
-	items, total, err := client.SearchSongs("keyword", 10, 0)
+	items, total, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0)
 	if err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("search = %+v, %d, %v", items, total, err)
 	}
@@ -206,10 +373,12 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 		t.Errorf("paths = %v", paths)
 	}
 
-	// 冷却期内跳过被限的接口，不再重复触发风控
+	// 另一个实例通过宿主 KV 跳过被限的接口。
+	client = newAPIClient(client.http, "hires")
+	client.now = func() time.Time { return now }
 	paths = nil
 	now = now.Add(searchCooldown - time.Minute)
-	if _, _, err := client.SearchSongs("keyword", 10, 8); err != nil {
+	if _, _, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 8); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(paths, ",") != "/eapi/cloudsearch/pc" {
@@ -218,8 +387,8 @@ func TestSearchFallbackEndpoints(t *testing.T) {
 
 	// 冷却结束后恢复优先使用主接口
 	paths = nil
-	now = now.Add(2 * time.Minute)
-	_, _, _ = client.SearchSongs("keyword", 10, 0)
+	now = now.Add(time.Minute)
+	_, _, _ = (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0)
 	if len(paths) == 0 || paths[0] != "/eapi/v1/search/song/get" {
 		t.Errorf("冷却结束后 paths = %v", paths)
 	}
@@ -231,14 +400,14 @@ func TestSearchErrorCode(t *testing.T) {
 		requests++
 		return jsonResponse(`{"msg":"操作频繁，请稍候再试","code":405,"message":"操作频繁，请稍候再试"}`), nil
 	})
-	_, _, err := client.SearchSongs("keyword", 10, 0)
+	_, _, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0)
 	var pe *pluginsdk.Error
 	if !errors.As(err, &pe) || pe.Code != "rate_limited" {
 		t.Fatalf("全部接口风控时应返回 rate_limited, got %v", err)
 	}
 	// 全部接口都在冷却时仍尝试一次，而不是直接失败
 	requests = 0
-	if _, _, err := client.SearchSongs("keyword", 10, 0); err == nil || requests != 1 {
+	if _, _, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0); err == nil || requests != 1 {
 		t.Errorf("全部冷却时 requests = %d, err = %v", requests, err)
 	}
 
@@ -248,7 +417,7 @@ func TestSearchErrorCode(t *testing.T) {
 		paths = append(paths, r.URL.Path)
 		return jsonResponse(`{"code":400}`), nil
 	})
-	if _, _, err := client.SearchSongs("keyword", 10, 0); err == nil || len(paths) != 1 {
+	if _, _, err := (provider{}).Search(&pluginsdk.Context{}, "keyword", 10, 0); err == nil || len(paths) != 1 {
 		t.Errorf("非风控错误 paths = %v, err = %v", paths, err)
 	}
 }
