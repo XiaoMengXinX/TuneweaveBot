@@ -6,7 +6,10 @@ on:
     paths:
       - plugins/netease/**
       - pluginsdk/**
+      - go.work
+      - go.work.sum
       - build-plugins.sh
+      - .github/scripts/build-netease.sh
       - .github/workflows/plugin.yml
   workflow_dispatch:
 
@@ -25,16 +28,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache-dependency-path: plugins/netease/go.sum
-      - name: Test
-        working-directory: plugins/netease
-        run: |
-          GOOS=wasip1 GOARCH=wasm go vet ./...
-          go test ./...
-      - name: Build
+          cache-dependency-path: |
+            go.sum
+            go.work.sum
+            plugins/netease/go.sum
+      - name: Build and verify NetEase plugin
         env:
-          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/plugin
-        run: bash build-plugins.sh
+          RELEASE_URL: ${{ github.ref == 'refs/heads/master' && format('{0}/{1}/releases/download/plugin', github.server_url, github.repository) || '' }}
+        run: bash .github/scripts/build-netease.sh
       - uses: actions/upload-artifact@v6
         with:
           name: netease

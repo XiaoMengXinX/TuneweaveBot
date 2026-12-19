@@ -3,15 +3,28 @@
 TuneweaveBot 的官方网易云插件，实现 provider（点歌/搜索/歌词）、recognizer（识曲）、
 auth（登录）三类能力。
 
-## 构建
+## 安装与更新
 
-```sh
-bash build-plugins.sh   # 输出 dist/plugins/netease.wasm.gz 与 version.json
+在管理面板的插件页粘贴以下地址安装，然后重载插件。
+
+```text
+https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/netease.wasm.gz
 ```
 
-也可直接下载 [plugin](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin) release 中的预编译版本。
+发布版通过同一目录下的 [version.json](https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/version.json) 检查更新。管理员可在面板中更新，也可在私聊中发送 `/checkupdate`。升级宿主ABI时，请使用主程序对应Release附带的插件。
 
-放进插件目录即被加载；也可在面板的插件页用下载地址安装。
+## 构建与发布
+
+在主仓库根目录执行
+
+```sh
+(cd plugins/netease && go test -race ./...)
+bash build-plugins.sh
+```
+
+本地构建生成 `dist/plugins/netease.wasm.gz` 和 `dist/plugins/version.json`，默认关闭在线更新。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。
+
+向 `master` 推送插件、SDK、Go工作区或相关构建脚本的变更，或在该分支手动运行Plugin工作流，都会更新固定的 [plugin Release](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin)。PR和其他分支的手动构建只验证插件。主程序发布时会附带同一提交构建的网易云插件。三条流程均使用宿主加载WASM，校验ABI、版本、commit、构建时间、更新地址和压缩包的SHA-256。
 
 ## 配置
 
@@ -37,10 +50,10 @@ proxy = ""         # 网易云接口请求单独使用的代理，留空沿用 [
 - `token`：回复消息提交 MUSIC_U cookie。
 
 两种方式成功后都把 MUSIC_U 写回 `[plugins.netease] music_u` 并存入 KV，重启自动复用。
-`auth.status` 失效时宿主暂停下载并提醒管理员。
+凭据缺失或确认失效时，宿主暂停新歌下载并提醒管理员。登录状态检查遇到限流或接口异常时，宿主保留当前状态，等待下次检查。
 
 ## 能力
 
-- **点歌/搜索/歌词**：支持歌曲链接/ID、短链（163cn.tv/163cn.link）、节目（program）等。
+- **点歌/搜索/歌词**：支持歌曲链接/ID、短链（163cn.tv/163cn.link）、节目（program）等。平台只提供试听片段时，插件返回歌曲信息和试听提示，宿主跳过下载和缓存。
 - **识曲**：用户发送音频片段，返回匹配的歌曲。
 - **标签**：`tag_format` 为 `netease163key`，宿主据此写入网易云的元数据标签。
