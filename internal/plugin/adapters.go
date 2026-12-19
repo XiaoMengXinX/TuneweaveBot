@@ -94,6 +94,22 @@ func (a *ProviderAdapter) Metadata(ctx context.Context, ref provider.Ref) (*prov
 	return track.Summary(), err
 }
 
+func (a *ProviderAdapter) Release(ctx context.Context, ref provider.Ref, locale string) (*provider.Track, error) {
+	var out struct {
+		Track *provider.Track `json:"track"`
+	}
+	err := a.plugin.call(ctx, "provider.release", map[string]any{"ref": ref, "locale": locale}, nil, &out)
+	return out.Track, err
+}
+
+func (a *ProviderAdapter) Recording(ctx context.Context, ref provider.Ref, locale string) (*provider.TrackSummary, error) {
+	var out struct {
+		Track *provider.TrackSummary `json:"track"`
+	}
+	err := a.plugin.call(ctx, "provider.recording", map[string]any{"ref": ref, "locale": locale}, nil, &out)
+	return out.Track, err
+}
+
 func (a *ProviderAdapter) PageURL(ref provider.Ref) string {
 	if ref.PageURL != "" {
 		return ref.PageURL
@@ -109,13 +125,21 @@ func (a *ProviderAdapter) ShareURL(ref provider.Ref) string {
 }
 
 func (a *ProviderAdapter) Search(ctx context.Context, keyword string, limit, offset int) ([]provider.TrackSummary, int, error) {
+	return a.SearchLocale(ctx, keyword, limit, offset, "")
+}
+
+func (a *ProviderAdapter) SearchLocale(ctx context.Context, keyword string, limit, offset int, locale string) ([]provider.TrackSummary, int, error) {
 	var out struct {
 		Items []provider.TrackSummary `json:"items"`
 		Total int                     `json:"total"`
 	}
-	err := a.plugin.call(ctx, "provider.search", map[string]any{
-		"keyword": keyword, "limit": limit, "offset": offset,
-	}, nil, &out)
+	action := "provider.search"
+	in := map[string]any{"keyword": keyword, "limit": limit, "offset": offset}
+	if locale != "" {
+		action = "provider.search_locale"
+		in["locale"] = locale
+	}
+	err := a.plugin.call(ctx, action, in, nil, &out)
 	if err != nil {
 		return nil, 0, err
 	}

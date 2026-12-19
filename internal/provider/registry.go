@@ -209,7 +209,29 @@ func (r *Registry) Metadata(ctx context.Context, ref Ref) (*TrackSummary, error)
 	return track.Summary(), err
 }
 
+// Recording 只请求录音元数据，缺少该能力时不能回退到 Resolve。
+func (r *Registry) Recording(ctx context.Context, ref Ref, locale string) (*TrackSummary, error) {
+	p, ok := r.providers[ref.Provider].(interface {
+		Recording(context.Context, Ref, string) (*TrackSummary, error)
+	})
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	t, err := p.Recording(ctx, ref, locale)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || t.ID != ref.ID || (t.Provider != "" && t.Provider != ref.Provider) {
+		return nil, ErrNoResult
+	}
+	return t, nil
+}
+
 func (r *Registry) Search(ctx context.Context, name, keyword string, limit, offset int) ([]TrackSummary, int, error) {
+	return r.SearchLocale(ctx, name, keyword, limit, offset, "")
+}
+
+func (r *Registry) SearchLocale(ctx context.Context, name, keyword string, limit, offset int, locale string) ([]TrackSummary, int, error) {
 	if name == "" {
 		name = r.defaultName
 	}
@@ -217,7 +239,18 @@ func (r *Registry) Search(ctx context.Context, name, keyword string, limit, offs
 	if !ok {
 		return nil, 0, fmt.Errorf("%w: provider %q", ErrNotFound, name)
 	}
-	items, total, err := p.Search(ctx, keyword, limit, offset)
+	var items []TrackSummary
+	var total int
+	var err error
+	if locale == "" {
+		items, total, err = p.Search(ctx, keyword, limit, offset)
+	} else if localized, ok := p.(interface {
+		SearchLocale(context.Context, string, int, int, string) ([]TrackSummary, int, error)
+	}); ok {
+		items, total, err = localized.SearchLocale(ctx, keyword, limit, offset, locale)
+	} else {
+		return nil, 0, ErrUnsupported
+	}
 	if err != nil {
 		return nil, 0, err
 	}

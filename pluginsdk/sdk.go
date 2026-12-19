@@ -65,6 +65,21 @@ type Searcher interface {
 	Search(c *Context, keyword string, limit, offset int) (items []TrackSummary, total int, err error)
 }
 
+// LocalizedSearcher 按指定语言查询，locale 为 BCP 47 标签。
+type LocalizedSearcher interface {
+	SearchLocale(c *Context, keyword string, limit, offset int, locale string) ([]TrackSummary, int, error)
+}
+
+// RecordingProvider 在跨平台匹配时按 ID 核对录音信息。空 locale 使用默认语言。
+type RecordingProvider interface {
+	Recording(c *Context, ref Ref, locale string) (*TrackSummary, error)
+}
+
+// ReleaseProvider 按 ID 获取发行方署名、日期和缩略图，仅用于核对录音。
+type ReleaseProvider interface {
+	Release(c *Context, ref Ref, locale string) (*Track, error)
+}
+
 // LyricsProvider 是 Provider 的可选能力：获取歌词。
 type LyricsProvider interface {
 	Lyrics(c *Context, ref Ref) (*Lyric, error)
@@ -185,6 +200,7 @@ func (p *Plugin) dispatch(action string, payload, blob []byte) (any, error) {
 		Text       string `json:"text"`
 		Ref        Ref    `json:"ref"`
 		Keyword    string `json:"keyword"`
+		Locale     string `json:"locale"`
 		Limit      int    `json:"limit"`
 		Offset     int    `json:"offset"`
 		Mime       string `json:"mime"`
@@ -232,6 +248,21 @@ func (p *Plugin) dispatch(action string, payload, blob []byte) (any, error) {
 			if impl, ok := p.Provider.(MetadataProvider); ok {
 				track, err := impl.Metadata(c, in.Ref)
 				return map[string]*TrackSummary{"track": track}, err
+			}
+		case "provider.release":
+			if impl, ok := p.Provider.(ReleaseProvider); ok {
+				track, err := impl.Release(c, in.Ref, in.Locale)
+				return map[string]*Track{"track": track}, err
+			}
+		case "provider.recording":
+			if impl, ok := p.Provider.(RecordingProvider); ok {
+				track, err := impl.Recording(c, in.Ref, in.Locale)
+				return map[string]*TrackSummary{"track": track}, err
+			}
+		case "provider.search_locale":
+			if impl, ok := p.Provider.(LocalizedSearcher); ok {
+				items, total, err := impl.SearchLocale(c, in.Keyword, in.Limit, in.Offset, in.Locale)
+				return map[string]any{"items": items, "total": total}, err
 			}
 		case "provider.search":
 			if impl, ok := p.Provider.(Searcher); ok {

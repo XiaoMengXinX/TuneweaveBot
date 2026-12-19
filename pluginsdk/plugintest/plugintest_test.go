@@ -142,9 +142,12 @@ func TestErrorCodes(t *testing.T) {
 	register()
 	host := plugintest.New(t)
 	for action, want := range map[string]string{
-		"provider.search": pluginsdk.CodeNoResult,    // 插件用 Fail 指定
-		"provider.lyrics": pluginsdk.CodeUnsupported, // 未实现的可选能力
-		"auth.status":     pluginsdk.CodeUnsupported, // 未提供的能力
+		"provider.search":        pluginsdk.CodeNoResult, // 插件用 Fail 指定
+		"provider.search_locale": pluginsdk.CodeUnsupported,
+		"provider.recording":     pluginsdk.CodeUnsupported,
+		"provider.release":       pluginsdk.CodeUnsupported,
+		"provider.lyrics":        pluginsdk.CodeUnsupported, // 未实现的可选能力
+		"auth.status":            pluginsdk.CodeUnsupported, // 未提供的能力
 	} {
 		err := host.Call(action, struct{}{}, nil, nil)
 		if pluginErr, ok := errors.AsType[*pluginsdk.Error](err); !ok || pluginErr.Code != want {
@@ -205,5 +208,52 @@ func TestCancelWhileReadingHTTPBody(t *testing.T) {
 	}
 	if _, err := pluginsdk.NewHTTPClient().Do(req); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+type localizedDemo struct{ demo }
+
+func (localizedDemo) Recording(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.TrackSummary, error) {
+	return &pluginsdk.TrackSummary{Ref: ref, Title: locale}, nil
+}
+
+func (localizedDemo) SearchLocale(_ *pluginsdk.Context, keyword string, limit, offset int, locale string) ([]pluginsdk.TrackSummary, int, error) {
+	return []pluginsdk.TrackSummary{{Title: keyword + locale}}, limit + offset, nil
+}
+
+func TestRecordingAndLocalizedSearch(t *testing.T) {
+	pluginsdk.Register(pluginsdk.Plugin{Provider: localizedDemo{}})
+	h := plugintest.New(t)
+	var meta struct{ Track pluginsdk.TrackSummary }
+	if err := h.Call("provider.recording", map[string]any{"ref": pluginsdk.Ref{ID: "abc"}, "locale": "ja"}, nil, &meta); err != nil || meta.Track.ID != "abc" || meta.Track.Title != "ja" {
+		t.Fatalf("recording = %+v, %v", meta, err)
+	}
+	for _, locale := range []string{"zh-TW", ""} {
+		var out struct {
+			Items []pluginsdk.TrackSummary
+			Total int
+		}
+		action := "provider.search"
+		if locale != "" {
+			action = "provider.search_locale"
+		}
+		err := h.Call(action, map[string]any{"keyword": "test", "locale": locale, "limit": 2, "offset": 1}, nil, &out)
+		if err != nil || out.Total != 3 || len(out.Items) != 1 || out.Items[0].Title != "test"+locale {
+			t.Fatalf("search = %+v, %v", out, err)
+		}
+	}
+}
+
+func (localizedDemo) Release(_ *pluginsdk.Context, ref pluginsdk.Ref, locale string) (*pluginsdk.Track, error) {
+	return &pluginsdk.Track{Ref: ref, Title: locale, CoverURL: "https://example.com/thumb", Extra: map[string]string{"release_date": "2026-01-01"}}, nil
+}
+
+func TestRelease(t *testing.T) {
+	pluginsdk.Register(pluginsdk.Plugin{Provider: localizedDemo{}})
+	h := plugintest.New(t)
+	var out struct{ Track pluginsdk.Track }
+	err := h.Call("provider.release", map[string]any{"ref": pluginsdk.Ref{ID: "abc"}, "locale": "zh-TW"}, nil, &out)
+	if err != nil || out.Track.ID != "abc" || out.Track.Title != "zh-TW" || out.Track.Extra["release_date"] != "2026-01-01" || out.Track.CoverURL == "" {
+		t.Fatalf("release = %+v, %v", out, err)
 	}
 }
