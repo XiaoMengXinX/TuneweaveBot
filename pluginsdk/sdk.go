@@ -52,7 +52,7 @@ func Fail(code, message string) error { return &Error{Code: code, Message: messa
 // Provider 是点歌能力，实现 Match 与 Resolve 即可点歌。搜索、歌词等能力
 // 通过同时实现 Searcher、LyricsProvider、MetadataProvider、Canonicalizer 提供。
 type Provider interface {
-	// Match 从用户输入中识别资源引用，无法识别时返回 nil。宿主对每条消息都会调用，
+	// Match 从用户输入中识别资源引用，无法识别时返回 nil。宿主会按 LinkHosts 预筛链接，
 	// 只做本地解析，短链跳转以外不发起网络请求。
 	Match(c *Context, text string) (*Ref, error)
 	// Resolve 返回歌曲元数据与音频。拿不到音频时返回 Track 和 *NoAudio 错误，

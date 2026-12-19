@@ -16,7 +16,7 @@
 
 ## ✨ 特性
 
-- **插件化**：每个平台一个 `.wasm` 插件，多个 provider 可并存，`/search <provider>` 指定来源
+- **插件化**：每个平台一个 `.wasm` 插件，多个 provider 可并存，`/search <provider> <关键词>` 指定来源
 - **点歌**：分享链接嗅探（含短链）、搜索翻页、inline 模式，自动写入标签与封面，支持无损
 - **识曲**：回复语音即可识别，纯 Go 实现，无需 FFmpeg
 - **Guest Mode**：bot 无需进群，回复分享链接或语音即可点歌、识曲
@@ -27,18 +27,18 @@
 
 ### Docker
 
+使用Telegram云端Bot API时，只需启动Bot容器。首次部署先将 `config_example.toml` 复制为 `config.toml`，填写 `[bot]` 中的 `token` 和 `admin`，再执行以下命令。
+
 ```sh
-cp config_example.toml config.toml   # 填写 [bot] token 与 admin
 mkdir -p data plugins
-curl -L -o plugins/netease.wasm.gz \
+curl -fL -o plugins/netease.wasm.gz \
   https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/netease.wasm.gz
-docker compose up -d
+docker compose up -d --no-deps bot
 ```
 
-镜像不含插件：插件放在挂载的 `plugins/` 中，`/checkupdate` 更新后的插件也写在这里。`data/`
-保存数据库与登录凭据。两者都请持久化挂载。`docker-compose.yml` 附带自建
-Bot API 服务：使用时填写其中的 `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`，并把 `[bot] api_url`
-设为 `http://bot-api:8081`；不需要可删除该服务。
+镜像只包含主程序。请持久化挂载 `plugins/`、`data/` 和可写的 `config.toml`，分别保存插件、数据库和配置。数据库和配置都可能含有登录凭据。镜像的 `latest` 标签随主程序发版更新，包括预发布版。需要固定版本时，在Compose中指定版本标签。
+
+使用Compose附带的自建Bot API时，填写 `TELEGRAM_API_ID` 和 `TELEGRAM_API_HASH`，把 `[bot] api_url` 设为 `http://bot-api:8081`，再执行 `docker compose up -d`。若需上传超过50 MiB的文件，还要在Bot API服务端开启 `--local`，配置 `[bot] local_mode = true`。识曲会直接读取Bot API返回的绝对路径，两个容器需将Bot API文件目录挂载到相同路径，并允许Bot读取。
 
 ### 预编译版本
 
@@ -54,7 +54,7 @@ ABI v2宿主只加载ABI v2插件。尚未提供兼容版本的插件可在对�
 
 ### 从源码构建
 
-需要 Go 1.26+ 与 Node.js 22.12+（构建面板前端，产物嵌入二进制）。
+需要 Go 1.27.5+ 与 Node.js 22.12+（构建面板前端，产物嵌入二进制）。
 
 ```sh
 git clone https://github.com/XiaoMengXinX/TuneweaveBot && cd TuneweaveBot
@@ -63,10 +63,11 @@ GOOS=windows GOARCH=amd64 bash build.sh  # 交叉编译
 SKIP_WEB=1 bash build.sh                 # 跳过前端构建，沿用 internal/webapp/dist 的现有内容
 ```
 
-QQ音乐插件在同级仓库 `TuneweaveBot-QQMusic` 中构建。执行 `(cd ../TuneweaveBot-QQMusic && sh build.sh)`，将该仓库的 `dist/qqmusic.wasm.gz` 复制到宿主插件目录。
+主仓库只构建网易云音乐插件。把 `[plugins] dir` 指向 `dist/plugins`，或将压缩包复制到配置的插件目录（默认 `./plugins`）。同一插件只保留一种文件格式。
 
-把 `dist/plugins/` 中的插件放进 `[plugins] dir`（默认 `./plugins`），或把 `dir` 指向
-`dist/plugins`。没有已启用的插件或缺少默认 provider 时 bot 拒绝启动。
+[QQ音乐](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic)、[Spotify](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify)和[YouTube Music](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic)可通过面板安装。自行构建时，在各自仓库执行 `./build.sh`，将 `dist/` 下的 `.wasm.gz` 复制到宿主插件目录，运行中的Bot用 `/reload` 加载新文件。
+
+示例配置指定 `[plugins] default = "netease"`。只使用其他音源时，把它改为已启用的插件名。省略或留空时，Bot按文件名顺序选择第一个已启用的provider。指定的默认音源不可用或没有可用的provider时，Bot会拒绝启动。
 
 ## ⚙️ 配置
 
@@ -145,7 +146,7 @@ bot，对外的地址是 Worker 的 `*.workers.dev` 域名，因此 tunnel 不�
 2. 安装 Worker 的依赖：
 
    ```sh
-   cd worker && npm install
+   cd worker && npm ci
    ```
 
 3. 把 bot 的面板服务注册为 VPC Service，记下输出的 Service ID。主机与端口是从 tunnel 所在机器访问
@@ -215,8 +216,8 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 | `/lyric [provider] <ID/关键词>` | 发送歌词文件；也可回复含分享链接的消息 |
 | `/recognize` | 听歌识曲：回复一段含音乐的语音，识别是哪首歌 |
 | `/help` | 列出全部命令、插件命令与可用来源 |
-| `/status` · `/about` | 缓存与插件状态 · 版本与已装插件 |
-| `/netease` · `/program` | 网易云插件声明的命令，按 ID 或关键词点歌 · 按节目 ID 点歌 |
+| `/status`、`/about` | 分别查看缓存与插件状态、版本与已装插件 |
+| `/netease`、`/program` | 网易云插件提供，分别按歌曲ID或关键词、节目ID点歌 |
 | `/qqmusic` | 安装QQ音乐插件后按单曲链接、MID、数字ID或关键词点歌，短代码为 `qq` |
 | `/spotify`、`/ytmusic` | 安装对应独立插件后使用，短代码分别为 `sp`、`ytm` |
 
@@ -254,9 +255,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **上传大小**以写入标签和封面后的文件为准。云端Bot API单次上传上限为50 MiB。直链音源已知超限时会提前提示，大小未知时在下载中检查。已有的Telegram文件仍可通过 `file_id` 重发。自建Bot API启用 `--local` 并配置 `[bot] local_mode = true` 后使用本地模式。
 
-**插件更新**：发布版插件按 `[plugins] update_cron`（默认每天 4:00）检查更新，远端版本号更大或
-版本相同但构建更新时，向管理员发送「立即更新」按钮（24 小时内有效，仅可用一次）。更新前校验
-sha256 与版本信息并备份旧文件，新版本加载失败时自动回滚。本地构建的插件不参与自动更新。
+**插件更新**按 `[plugins] update_cron` 检查已启用且声明了更新地址的插件，默认每天4:00执行。远端版本更高时，Bot向管理员发送「立即更新」按钮（24小时内有效，仅可用一次）。版本相同或无法按数字比较时，按构建时间判断。更新前核对插件名、版本和构建时间，若 `version.json` 提供SHA-256，还会校验下载文件。Bot保留旧文件，新版加载失败时自动回滚。本地构建默认不写入更新地址。
 
 **插件管理**
 

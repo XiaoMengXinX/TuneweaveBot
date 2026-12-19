@@ -48,9 +48,9 @@ func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 
 - 本仓库内：`go.mod` 用 `replace github.com/XiaoMengXinX/TuneweaveBot/pluginsdk => ../../pluginsdk`，
   并执行 `go work use ./plugins/foo`。
-- 独立仓库：`go get github.com/XiaoMengXinX/TuneweaveBot/pluginsdk@<commit>`，无需 clone 本仓库。
+- 独立仓库：从示例复制时，先修改 `go.mod` 的module路径并删除示例中SDK的 `require` 和 `replace`，再执行 `go get github.com/XiaoMengXinX/TuneweaveBot/pluginsdk@latest`。该命令将解析出的版本写入 `go.mod`。官方独立插件每次构建自动选择SDK，详见[开发指南](../DEVELOPMENT.md#本地构建)。
 
-构建、测试与试跑：
+在插件模块目录执行下列命令。将宿主可执行文件加入 `PATH`，或把 `TuneweaveBot` 换成实际路径。
 
 ```sh
 go test ./...                                  # 原生单测，见 §8
@@ -72,7 +72,7 @@ pluginsdk/            插件 SDK（独立 module，封装 ABI 协议）
 plugins/netease/      官方网易云插件（provider + recognizer + auth）
 plugins/example/      最小 provider 示例
 dist/plugins/         构建产物（不进版本库）
-plugins/*.wasm[.gz]   运行时加载目录（不进版本库）
+plugins/*.wasm[.gz]   默认运行时插件文件
 ```
 
 ```sh
@@ -82,7 +82,7 @@ NAME=example VERSION_FILE=example.version.json sh build-plugins.sh
 
 产物用 gzip 压缩（约为原来的 1/4），宿主加载时解压，未压缩的 `.wasm` 同样可以直接加载；
 同一插件只能保留一种格式。脚本在产物目录生成版本文件，`VERSION_FILE` 默认为 `version.json`（版本取自插件 `main.go`
-的 `pluginVersion`，sha256 按压缩文件计算），并把 commit 与构建时间注入 manifest。
+的 `const pluginVersion = "..."`，SHA-256按压缩文件计算）。插件需自行把构建时注入的 `commitSHA`、`buildTime`、`updateURL`、`versionURL` 写入manifest，参见[网易云插件](netease/main.go)。示例插件只在manifest中声明版本，生成的版本文件仅供本地调试。
 
 底层命令：
 
@@ -94,7 +94,7 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 
 文件名（去掉 `.wasm` / `.wasm.gz`）对应配置段 `[plugins.<name>]`，插件通过 manifest 的 `name`
 注册为 provider，两者应保持一致（面板安装时按 manifest 的 `name` 命名文件）。
-`[plugins.<name>] enabled = false` 的插件不加载。默认 provider 缺失或没有已启用的插件时宿主拒绝启动。
+`[plugins.<name>] enabled = false` 的插件不加载。`[plugins] default` 填manifest中的 `name`，留空时按文件名顺序选择第一个已启用的provider。指定的默认音源不可用或没有可用的provider时宿主拒绝启动。
 
 ---
 
@@ -150,7 +150,7 @@ host.read(stream, bufPtr, bufCap) -> i32
 `host.call` 的返回值：
 
 - `>= 0`：写入 `respPtr` 的字节数
-- `-2`：缓冲区不足；宿主在 `respPtr` 前 8 字节写入所需大小，插件扩容后用 `host.take` 取走
+- `-2`：缓冲区不足；宿主从 `respPtr` 开始写入8字节的小端无符号长度。SDK将初始4 KiB缓冲区扩到所需大小，再用 `host.call` 调用 `host.take` 取走暂存的响应
 - `-1`：其他错误
 
 `host.read` 把一个 HTTP 响应体读进缓冲区：`> 0` 为读到的字节数，`0` 表示读完，`-1` 表示出错。
@@ -206,8 +206,7 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 `Auth` 的值按登录方式另外实现 `AuthPoller`（`Poll`，二维码与链接登录）或 `AuthSubmitter`
 （`Submit`，token 登录），见 §6。
 
-- `Match`：**在每条消息上调用**，只做本地解析（识别链接/ID），不得做重网络请求
-  （短链跳转除外）。无法识别时返回 `nil, nil`。
+- `Match`：宿主自动识别消息时只处理含 `://` 或 `.` 的候选文本。点歌命令还会传入ID或关键词。除短链跳转外，只做本地解析。无法识别时返回 `nil, nil`。
 - `Resolve`：返回元数据与可下载音频。没有音频时把元数据和 `*pluginsdk.NoAudio` 一起返回：
   `return track, &pluginsdk.NoAudio{Reason: "无版权或已下架"}`。`Reason` 是给用户看的原因，
   宿主原样展示，空时显示通用提示。
@@ -237,6 +236,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
   "update_url": "https://github.com/<owner>/<repo>/releases/download/plugin/example.wasm.gz",
   "version_url": "https://github.com/<owner>/<repo>/releases/download/plugin/version.json",
   "abi": 2,
+  "panic_code": true,
   "code": "ex",
   "capabilities": ["provider", "recognizer", "auth"],
   "auth_required": false,
@@ -256,15 +256,14 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 }
 ```
 
-- `name`：`^[a-z0-9][a-z0-9_-]{0,31}$`，用于 `[plugins.<name>]`、`[plugins] default` 与 `/search <name>`
+- `name`：`^[a-z0-9][a-z0-9_-]{0,31}$`，用于 `[plugins] default` 与 `/search <name>`。配置段按插件文件名确定
 - `code`：`^[a-z0-9]{1,8}$`，用于 Telegram 回调/start 参数（`code_base64url(id)`）
 - `commit` / `build_time`：可选，构建所用的 git commit 与构建时间（RFC 3339），显示在
   `/status`。通常用 `-ldflags "-X main.commitSHA=... -X main.buildTime=..."` 在构建时注入，
   `build-plugins.sh` 已自动注入
 - `update_url` / `version_url`：可选，须同时声明。最新 wasm 与 `version.json`
-  （`{"version", "build_time", "commit", "sha256"}`）的下载地址，宿主据此检查和应用更新：
-  远端版本号更大时提示，版本号相同或无法按数字比较时比较构建时间；替换前校验 sha256，以及新 wasm 的 name、version、
-  build_time 与 `version.json` 一致。更新沿用原文件格式（`.wasm` 或 `.wasm.gz`），旧文件备份为同名 `.bak`，新版本加载失败时自动回滚。
+  的下载地址。宿主先比较点分数字版本号，相同或无法比较时再比较双方的RFC 3339构建时间。
+  替换前，宿主核对新插件的 `name` 与已加载的插件一致，`version`、`build_time` 与 `version.json` 一致。提供 `sha256` 时，宿主按下载文件的原始字节校验。`commit` 和独立构建的 `sdk` 用于追溯构建来源。更新沿用原文件格式（`.wasm` 或 `.wasm.gz`），旧文件备份为同名 `.bak`，新版本加载失败时自动回滚。
   `build-plugins.sh` 在设置 `RELEASE_URL` 时注入（`$RELEASE_URL/<name>.wasm.gz` 与
   `$RELEASE_URL/version.json`），发布工作流会传入本仓库 `plugin` release 的地址；本地构建不注入，
   因而不参与自动更新
@@ -272,7 +271,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 - `http_allowed_hosts`：为空表示禁止一切 HTTP；支持 `*.example.com` 通配
 - `link_hosts`：`provider.match` 能识别的链接域名（子串匹配）。声明后，像链接的文本只有
   包含其中某个域名时才会调用该插件的 `provider.match`；纯 ID 等不像链接的文本不受影响。
-  不声明则每条消息都会调用
+  不声明时跳过域名预筛
 - `auth_fallback`：登录失效时接替搜索和点歌的插件名，填写manifest的 `name`。
 - `resources.instances`：插件支持的最大实例数，运维配置超过它时按它截断
 
@@ -408,7 +407,7 @@ func TestResolve(t *testing.T) {
 调用结束即丢弃；`-config` 传配置，`-blob` 传识曲音频等二进制）。
 
 1. **无状态**：会话态放 KV，不要放包级变量（实例重建会丢）。
-2. **match 要轻**：`Match` 每条消息都调用，别做重网络请求。
+2. **链接匹配**：声明 `LinkHosts`，避免无关链接占用常驻实例。
 3. **错误要分类**：用 `pluginsdk.Fail` 返回恰当的错误码，宿主据此给用户文案；其他 error
    一律按 `internal` 处理。
 4. **panic 安全**：SDK在manifest中声明 `panic_code: true`，捕获panic后返回专用错误码 `panic`。宿主丢弃该实例，下次取用时重建。旧版插件未声明此字段时，宿主也会丢弃返回 `internal` 的实例。
@@ -435,10 +434,8 @@ func TestResolve(t *testing.T) {
 moof+mdat 处理），实例内存只取决于单个分片大小，与音轨时长无关，默认
 `memory_mb = 128` 即可。
 
-解密往往还要一个密钥或设备文件。插件跑在沙箱里默认没有文件
-系统访问，宿主实例化时只把 `[plugins] fs_dir` 这一个目录**只读**挂进沙箱。插件用
-`os.ReadFile` 读相对 `fs_dir` 的路径即可；`fs_dir` 留空
-则插件完全无文件系统访问。设备文件由 operator 放进 `fs_dir`，不随插件分发。
+解密往往还要一个密钥或设备文件。宿主将 `[plugins] fs_dir` 只读挂载到沙箱根目录。插件用
+`os.ReadFile` 读取相对路径。`fs_dir` 留空时，插件仍可使用共享的临时目录 `/scratch`。设备文件由 operator 放进 `fs_dir`，不随插件分发。
 
 ---
 

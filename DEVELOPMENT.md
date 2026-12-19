@@ -11,11 +11,26 @@
 
 ## 本地构建
 
-使用Go 1.26+和Node.js 22.12+。从主仓库执行 `bash build.sh` 构建宿主、面板和内置插件。配置和启动方式见[项目README](README.md)。
+使用Go 1.27.5+和Node.js 22.12+。从主仓库执行 `bash build.sh` 构建宿主、面板和内置插件。配置和启动方式见[项目README](README.md)。
 
-独立插件与主仓库放在同一级时，在插件目录按插件仓库的README构建，并将生成的 `.wasm` 或 `.wasm.gz` 复制到宿主插件目录（例如 `dist/plugins`）。配置中的 `[plugins] dir` 指向该目录。更换外部插件后重载插件，更新宿主或嵌入的面板后重启进程。
+将三个独立插件仓库与主仓库放在同一级，在 `[plugins]` 下设置 `dir = "dist/plugins"`。从主仓库执行以下命令，确保插件目录中每个插件只保留一种格式。
 
-本地联调独立插件与尚未发布的SDK时，在没有 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`。已有工作区用 `go work use ../TuneweaveBot/pluginsdk`。构建前执行 `go list -m -f '{{.Dir}}' github.com/XiaoMengXinX/TuneweaveBot/pluginsdk` 核对实际使用的SDK。独立发布前先推送SDK改动，再在各插件目录执行 `GOWORK=off ./build.sh --check`。三个外部插件的独立构建使用临时模块文件解析一次 `pluginsdk@latest`，测试和构建共用该版本。核对 `dist/version.json` 的 `sdk` 字段。
+```sh
+(
+  set -e
+  bash build.sh
+  for repo in ../TuneweaveBot-QQMusic ../TuneweaveBot-Spotify ../TuneweaveBot-YouTubeMusic; do
+    (cd "$repo" && ./build.sh)
+    cp "$repo"/dist/*.wasm.gz dist/plugins/
+  done
+)
+```
+
+更换插件后执行 `/reload`，更新宿主或嵌入的面板后重启进程。若已有的本地 `go.work` 声明的Go版本低于模块要求，在插件目录执行 `go work edit -go=1.27.5`。
+
+本地联调独立插件与尚未发布的SDK时，在没有 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`。已有工作区用 `go work use ../TuneweaveBot/pluginsdk`。构建前执行 `go list -m -f '{{.Dir}}' github.com/XiaoMengXinX/TuneweaveBot/pluginsdk` 核对实际使用的SDK。
+
+独立发布前先推送SDK改动，再在各插件目录执行 `GOWORK=off ./build.sh --check`。三个外部插件的独立构建使用临时模块文件解析一次 `pluginsdk@latest`，测试和构建共用该版本。独立构建需要Git和上游仓库的网络访问权限。用 `dist/version.json` 的 `sdk` 字段核对实际版本，同一标签在不同时间重新构建可能选中不同的SDK。直接执行 `go test` 时，Go按当前工作区或 `go.mod` 解析依赖。
 
 修改面板后，在已有依赖的环境执行 `(cd web && npm run build)`，再执行 `SKIP_WEB=1 SKIP_PLUGINS=1 bash build.sh` 重新嵌入资源。只修改插件时，替换对应的WASM并重载即可。
 
@@ -29,6 +44,12 @@ go test ./internal/bot -run 'Login|Fallback'
 ```
 
 内置插件和独立插件的单元测试在各自模块目录执行 `go test ./...`。真实WASM和插件集成验证按对应插件仓库的README执行。修改SDK后先重新构建插件，确保测到新协议。
+
+### 依赖检查
+
+在对应的Go模块目录执行 `go list -m -u all` 查看可用版本。用 `govulncheck ./...` 检查宿主，插件按目标平台执行 `GOOS=wasip1 GOARCH=wasm govulncheck ./...`。源码检查使用当前Go工具链，核对发布包时用 `go version <文件>` 查看实际编译版本，再执行 `govulncheck -mode binary <文件>`。二进制扫描依据符号匹配，需结合调用路径判断影响。
+
+面板和Worker分别维护锁文件。在 `web/` 和 `worker/` 中分别执行 `npm outdated --package-lock-only` 和 `npm audit --package-lock-only`。若镜像不提供审计接口，可为审计命令指定 `--registry=https://registry.npmjs.org`。
 
 ## 跨平台录音匹配
 

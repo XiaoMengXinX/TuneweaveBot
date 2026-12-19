@@ -38,7 +38,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)
 	fmt.Fprintf(&b, "http_max_bytes = %d              # 插件单次 HTTP 响应大小上限\n", d.Plugins.HTTPMaxBytes)
 	b.WriteString("allow_private_networks = false          # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）\n")
-	b.WriteString("fs_dir = \"\"                              # 只读挂进沙箱的宿主目录；插件按相对路径读文件（如密钥、设备文件）。留空=插件无文件系统访问\n")
+	b.WriteString("fs_dir = \"\"                              # 供所有插件按相对路径读取的只读目录。留空时仍可使用共享临时目录 /scratch\n")
 	b.WriteString("proxy = \"\"                               # 所有插件接口请求共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件另设。音频与封面下载不经过它\n")
 	fmt.Fprintf(&b, "update_cron = %s                # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Plugins.UpdateCron))
 
@@ -65,7 +65,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("\n[download]\n")
 	fmt.Fprintf(&b, "timeout = %s                        # 单次下载请求超时\n", tomlDuration(d.Download.Timeout))
 	fmt.Fprintf(&b, "retries = %d                             # 下载失败后的重试次数\n", d.Download.Retries)
-	fmt.Fprintf(&b, "concurrency = %d                         # 同时进行的下载/识曲任务数，每个任务占用一个临时插件实例\n", d.Download.Concurrency)
+	fmt.Fprintf(&b, "concurrency = %d                         # 并发下载和识曲任务数，插件解析音源或识曲时使用临时实例\n", d.Download.Concurrency)
 
 	b.WriteString("\n[log]\n")
 	fmt.Fprintf(&b, "level = %s                          # debug/info/warn/error\n", strconv.Quote(d.Log.Level))

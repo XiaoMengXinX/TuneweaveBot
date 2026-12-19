@@ -5,7 +5,7 @@ auth（登录）三类能力。
 
 ## 安装与更新
 
-在管理面板的插件页粘贴以下地址安装，然后重载插件。
+首次启动前，先将主程序Release附带的 `netease.wasm.gz` 放入插件目录。如果Bot已使用其他音源运行，也可以在管理面板的插件页粘贴以下地址安装。安装成功后，Bot会自动重载。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/netease.wasm.gz
@@ -24,7 +24,7 @@ bash build-plugins.sh
 
 本地构建生成 `dist/plugins/netease.wasm.gz` 和 `dist/plugins/version.json`，默认关闭在线更新。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。
 
-向 `master` 推送插件、SDK、Go工作区或相关构建脚本的变更，或在该分支手动运行Plugin工作流，都会更新固定的 [plugin Release](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin)。PR和其他分支的手动构建只验证插件。主程序发布时会附带同一提交构建的网易云插件。三条流程均使用宿主加载WASM，校验ABI、版本、commit、构建时间、更新地址和压缩包的SHA-256。
+向 `master` 推送插件、SDK、Go工作区或相关构建脚本的变更，或在该分支手动运行Plugin工作流，都会更新固定的 [plugin Release](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin)。PR由Build工作流验证插件，其他分支手动运行Plugin工作流也只构建和验证。主程序发布时会附带同一提交构建的网易云插件。三条流程均使用宿主加载WASM，校验ABI、版本、commit、构建时间、更新地址和压缩包的SHA-256。
 
 ## 配置
 
@@ -46,8 +46,8 @@ proxy = ""         # 网易云接口请求单独使用的代理，留空沿用 [
 
 支持两种方式，由 `/login netease [token]` 选择：
 
-- 不带参数：二维码扫码（宿主把 `content` 渲染成二维码，轮询直到扫码成功）。
-- `token`：回复消息提交 MUSIC_U cookie。
+- 不带参数：用网易云音乐App扫码，3分钟内确认。
+- `token`：回复Bot的提示消息，只发送Cookie中 `MUSIC_U` 的值。
 
 两种方式成功后都把 MUSIC_U 写回 `[plugins.netease] music_u` 并存入 KV，重启自动复用。
 凭据缺失或确认失效时，插件匿名访问公开歌曲，宿主默认提醒管理员。可在插件详情或配置中分别设置登录检测 `auth_check` 和掉登录提醒 `auth_notify`。登录状态检查遇到限流或接口异常时，宿主保留当前状态，等待下次检查。

@@ -26,7 +26,7 @@ allow_private_networks = false   # 是否允许插件访问/下载私网地址�
 proxy = ""                       # 所有插件接口请求共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件另设。音频与封面下载不经过它
 # proxy 支持 http://host[:port]、https://host[:port]、socks5://host[:port]、socks5h://host[:port]
 # 可选认证，如 http://user:password@127.0.0.1:8080 或 socks5://127.0.0.1:1080；不允许路径、query、fragment
-fs_dir = ""                      # 只读挂进沙箱的宿主目录；插件按相对路径读文件（如密钥、设备文件）。留空=插件无文件系统访问
+fs_dir = ""                      # 供所有插件按相对路径读取的只读目录。留空时仍可使用共享临时目录 /scratch
 update_cron = "0 4 * * *"        # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭；也可用 /checkupdate 手动检查
 
 # 每个插件一个独立配置段 [plugins.<插件名>]（插件名是文件名去掉 .wasm / .wasm.gz）。
@@ -43,9 +43,9 @@ level = "hires"                  # 优先音质: standard/higher/lossless/hires/
 path = "cache.db" # SQLite 数据库路径
 
 [download]
-timeout = "120s"       # 单次下载请求超时
+timeout = "120s"       # 单次下载请求超时，省略时默认60秒
 retries = 3           # 下载失败后的重试次数
-concurrency = 4       # 同时进行的下载/识曲任务数，每个任务占用一个临时插件实例
+concurrency = 4       # 并发下载和识曲任务数，插件解析音源或识曲时使用临时实例
 
 [log]
 level = "info" # debug/info/warn/error
