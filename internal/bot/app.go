@@ -351,7 +351,6 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 		Dir:     cfg.Plugins.Dir,
 		Default: cfg.Plugins.Default,
 		Runtime: plugin.RuntimeConfig{
-			YouTube:              plugin.YouTubeConfig{ClientID: cfg.WebApp.YouTubeClientID, ClientSecret: cfg.WebApp.YouTubeClientSecret, WebURL: cfg.WebApp.URL},
 			CallTimeout:          cfg.Plugins.CallTimeout.D(),
 			MemoryMB:             cfg.Plugins.MemoryMB,
 			HTTPMaxBytes:         cfg.Plugins.HTTPMaxBytes,

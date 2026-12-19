@@ -232,6 +232,17 @@ function TokenForm({
           autoCorrect="off"
           spellCheck={false}
           value={token}
+          onPaste={(e) => {
+            if (session.provider !== 'youtubemusic') return
+            const text = e.clipboardData.getData('text/plain')
+            if (!/^(?:[^\t\r\n]*\t){6}/m.test(text)) return
+            // password输入框会去掉换行。仅提交YouTube的cookies.txt条目。
+            e.preventDefault()
+            const rows = text.split(/\r?\n/).filter((line) =>
+              /^(?:#HttpOnly_)?\.?(?:music\.)?youtube\.com\t/i.test(line),
+            )
+            setToken(rows.join('\n'))
+          }}
           onChange={(e) => setToken(e.target.value)}
         />
         <div className="qr-hint num">{t.login.submitWithin(remain)}</div>

@@ -77,19 +77,12 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	challenge, err := auth.Begin(ctx, mode)
 	if err != nil {
 		a.log.Errorln(err)
-		message := render.LoginKeyFailed
-		if errors.Is(err, provider.ErrUnsupported) {
-			message = render.LoginModeUnsupported
-		}
-		if _, err := a.reply(ctx, m, message); err != nil {
+		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
 			a.log.Errorln(err)
 		}
 		return
 	}
 
-	if challenge.Close != nil {
-		defer challenge.Close()
-	}
 	sessCtx, cancelSession := context.WithCancelCause(ctx)
 	defer cancelSession(nil)
 	a.setLoginCancel(cancelSession)
@@ -103,12 +96,12 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 }
 
-// parseLoginArgs 解析 /login 参数：provider 名与可选的登录方式（token 或 oauth）。
+// parseLoginArgs 解析 /login 参数：provider 名与可选的登录方式（token）。
 func parseLoginArgs(args string) (providerName, mode string) {
 	fields := strings.Fields(args)
 	for _, f := range fields {
-		if f == "token" || f == "oauth" {
-			mode = f
+		if f == "token" {
+			mode = "token"
 			continue
 		}
 		if providerName == "" {
@@ -223,9 +216,6 @@ func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key,
 		a.log.Errorln(err)
 		return loginEvent{state: loginCheckFailed}
 	}
-	if state.State == provider.AuthInsufficientScope {
-		return loginEvent{state: provider.AuthInsufficientScope}
-	}
 	if state.State != provider.AuthSuccess {
 		return loginEvent{state: loginFailed}
 	}
@@ -273,8 +263,6 @@ func (e loginEvent) text() string {
 		return render.LoginCancelled
 	case loginReloading:
 		return render.LoginReloading
-	case provider.AuthInsufficientScope:
-		return render.LoginInsufficientScope
 	case loginCheckFailed:
 		return render.LoginCheckFailed
 	}
@@ -444,12 +432,6 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 					return
 				}
 				report(loginEvent{state: loginSuccess, nickname: state.Nickname, note: note})
-				return
-			case provider.AuthInsufficientScope:
-				report(loginEvent{state: provider.AuthInsufficientScope})
-				return
-			case provider.AuthDenied:
-				report(loginEvent{state: loginFailed})
 				return
 			case provider.AuthExpired:
 				report(loginEvent{state: loginExpired})

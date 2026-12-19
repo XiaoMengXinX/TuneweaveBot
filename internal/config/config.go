@@ -147,10 +147,8 @@ func (p PluginsConfig) HTTPClient() (*http.Client, error) {
 
 // WebAppConfig 是 Telegram Mini App 面板的 HTTP 服务配置，URL 留空时不启动。
 type WebAppConfig struct {
-	YouTubeClientID     string `toml:"youtube_client_id"`
-	YouTubeClientSecret string `toml:"youtube_client_secret"`
-	Listen              string `toml:"listen"`
-	URL                 string `toml:"url"`
+	Listen string `toml:"listen"`
+	URL    string `toml:"url"`
 }
 
 func (w WebAppConfig) Enabled() bool { return w.URL != "" }
@@ -346,10 +344,6 @@ func (c *Config) Validate() error {
 		if id <= 0 {
 			return fmt.Errorf("配置项 [bot] admin 包含非法 ID %d", id)
 		}
-	}
-	hasID, hasSecret := c.WebApp.YouTubeClientID != "", c.WebApp.YouTubeClientSecret != ""
-	if hasID != hasSecret || hasID && !c.WebApp.Enabled() {
-		return errors.New("YouTube OAuth 需要同时配置 [webapp] url、youtube_client_id 和 youtube_client_secret")
 	}
 	if c.WebApp.Enabled() {
 		// Telegram 只接受 HTTPS 的 Mini App 地址

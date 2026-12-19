@@ -73,12 +73,10 @@ type Recognizer interface {
 }
 
 const (
-	AuthWaiting           = "waiting"
-	AuthScanned           = "scanned"
-	AuthSuccess           = "success"
-	AuthExpired           = "expired"
-	AuthInsufficientScope = "insufficient_scope"
-	AuthDenied            = "denied"
+	AuthWaiting = "waiting"
+	AuthScanned = "scanned"
+	AuthSuccess = "success"
+	AuthExpired = "expired"
 )
 
 // AuthStatus 是 provider 当前的登录状态。
@@ -89,7 +87,6 @@ type AuthStatus struct {
 
 // AuthChallenge 是扫码/链接/token 等认证流程的起始信息。
 type AuthChallenge struct {
-	Close     func() `json:"-"`
 	Type      string // qr | link | token
 	Content   string // qr：二维码内容；link：打开的链接；token：给用户的提示文案
 	Key       string // 轮询或提交 key

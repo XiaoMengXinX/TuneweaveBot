@@ -599,7 +599,7 @@ func hostSection(name string, section any) configSection {
 		}
 		value := v.Field(i).Interface()
 		switch {
-		case name == "bot" && key == "token", name == "webapp" && key == "youtube_client_secret":
+		case name == "bot" && key == "token":
 			out.Items = append(out.Items, newConfigItem(key, value, true))
 			continue
 		case name == "plugins" && key == "proxy":

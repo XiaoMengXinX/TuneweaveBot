@@ -591,24 +591,3 @@ func TestPluginsValidation(t *testing.T) {
 		})
 	}
 }
-
-func TestYouTubeOAuthConfig(t *testing.T) {
-	for _, tc := range []struct {
-		url, id, secret string
-		valid           bool
-	}{
-		{"", "", "", true},
-		{"", "id", "secret", false},
-		{"https://example.org", "id", "", false},
-		{"https://example.org", "", "secret", false},
-		{"http://example.org", "id", "secret", false},
-		{"https://example.org", "id", "secret", true},
-	} {
-		cfg := Default()
-		cfg.Bot.Token = "1:test"
-		cfg.WebApp.URL, cfg.WebApp.YouTubeClientID, cfg.WebApp.YouTubeClientSecret = tc.url, tc.id, tc.secret
-		if err := cfg.Validate(); (err == nil) != tc.valid {
-			t.Errorf("expected valid=%t, got %v", tc.valid, err)
-		}
-	}
-}

@@ -1,6 +1,6 @@
 # 插件开发指南
 
-WASM插件负责链接解析、元数据、音源、搜索、歌词、识曲和平台登录。宿主负责Telegram交互、凭据应用和跨平台匹配。YouTube Music可选用宿主管理的Google OAuth，令牌只在宿主侧使用。
+WASM插件负责链接解析、元数据、音源、搜索、歌词、识曲和平台登录。宿主负责Telegram交互、凭据应用和跨平台匹配。
 
 `internal/plugin` 加载 `.wasm` 或 `.wasm.gz`，维护实例池，限制调用时间和内存，提供HTTP代理、SSRF防护和按插件隔离的KV。它把插件能力包装成
 `provider.Provider` / `provider.Recognizer` / `provider.Authenticator`。
@@ -265,7 +265,6 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
   包含其中某个域名时才会调用该插件的 `provider.match`；纯 ID 等不像链接的文本不受影响。
   不声明则每条消息都会调用
 - `auth_fallback`：登录失效时接替搜索和点歌的插件名，填写manifest的 `name`。
-- `youtube_oauth`：由 `youtubemusic` 声明，需同时提供 `auth` 能力，详见第6节。
 - `resources.instances`：插件支持的最大实例数，运维配置超过它时按它截断
 
 ### config_schema
@@ -323,20 +322,19 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 - `AuthChallenge.ExpiresIn` 指定二维码或链接的有效秒数，默认180秒。
 - `Poll`（二维码、链接）返回 `AuthState`。等待确认时使用 `AuthWaiting` 或 `AuthScanned`，成功时返回 `AuthSuccess`，过期时返回 `AuthExpired`。
 - `Submit`（token）返回同样的 `AuthState`。凭据无效时返回 `AuthExpired`。
-- `Poll` 或 `Submit` 确认授权范围不足时返回 `AuthInsufficientScope`。该状态会结束本次登录，宿主保留原有凭据。
 - 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
   `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
 - `Apply` 在已有调用结束后独占插件，依次更新每个常驻实例。所有实例的KV写入在同一事务中提交。任一实例失败时宿主回滚KV并丢弃本轮实例。新实例的 `Init` 会收到最近一次成功广播的 `credential`，优先使用它；重启后从配置或KV恢复。
 
-### YouTube Music的OAuth流程
+### YouTube Music的Cookie登录
 
-配置Google Web客户端后，宿主接管 `youtubemusic` 的默认登录和 `oauth` 模式。`token` 模式仍交给插件处理Cookie。
+插件1.2.0起，`auth.submit` 的 `cookie` 入口接受单行Cookie和Netscape格式文本。面板保留粘贴内容中的换行，并在提交前筛选YouTube域名。插件按音乐站域名、API路径和导入时的有效期筛选条目。通过登录验证后，`Credential` 和 `Persist` 使用单行Cookie。
 
-1. 宿主创建有效期3分钟的授权链接，使用PKCE和一次性state校验回调，兑换令牌后调用YouTube Data API的 `channels.list(mine=true)`。
-2. 宿主以 `key=oauth:youtube` 调用插件的 `auth.submit`。插件用候选授权查询登录状态。请求带 `Authorization: Tuneweave YouTube` 标记，宿主仅对发往 `https://music.youtube.com/youtubei/v1/` 的POST请求附加Bearer令牌。
-3. 插件确认已登录后，宿主在应用凭据的事务中保存令牌。常驻实例和新建实例收到的凭据是 `oauth:youtube`。切换到Cookie时，宿主删除当前客户端保存的OAuth令牌。
+插件在发往 `https://music.youtube.com/youtubei/v1/` 的请求上附加Cookie，根据可用的会话Cookie生成Authorization和X-Origin。插件根据服务端返回的登录标志验证凭据，访客也能搜索。
 
-匿名用户也能搜索。验证时应检查响应中的登录标志。当Data API或YouTube Music返回403且错误原因为 `ACCESS_TOKEN_SCOPE_INSUFFICIENT` 时，登录以 `AuthInsufficientScope` 结束。已登录实例遇到同类错误时，`Status` 返回未登录，业务请求返回 `auth_required`。播放接口返回 `UNPLAYABLE` 且有歌曲信息时，按第5节的 `NoAudio` 处理。
+### YouTube Music的播放结果
+
+音乐站返回 `UNPLAYABLE` 并明确要求重新加载页面时，插件可匿名请求 `www.youtube.com` 的公开播放器。公开播放器也要求重载时，再读取播放页的初始响应。只有videoId一致、状态为 `OK` 且提供可用音频直链时才交给宿主下载。要求登录、验证年龄、限制地区或需要播放许可时停止解析。有歌曲信息但无法播放时，按第5节的 `NoAudio` 处理。
 
 宿主和独立插件的联合测试见[开发指南](../DEVELOPMENT.md)。
 
