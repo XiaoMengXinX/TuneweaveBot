@@ -13,10 +13,11 @@ type ProviderAdapter struct {
 	plugin *Plugin
 }
 
-func (a *ProviderAdapter) Name() string        { return a.plugin.manifest.Name }
-func (a *ProviderAdapter) DisplayName() string { return a.plugin.manifest.DisplayName }
-func (a *ProviderAdapter) Code() string        { return a.plugin.manifest.Code }
-func (a *ProviderAdapter) LinkHosts() []string { return a.plugin.manifest.LinkHosts }
+func (a *ProviderAdapter) Name() string         { return a.plugin.manifest.Name }
+func (a *ProviderAdapter) DisplayName() string  { return a.plugin.manifest.DisplayName }
+func (a *ProviderAdapter) Code() string         { return a.plugin.manifest.Code }
+func (a *ProviderAdapter) AuthFallback() string { return a.plugin.manifest.AuthFallback }
+func (a *ProviderAdapter) LinkHosts() []string  { return a.plugin.manifest.LinkHosts }
 
 func (a *ProviderAdapter) Match(ctx context.Context, text string) (*provider.Ref, bool) {
 	var out struct {
@@ -157,6 +158,8 @@ func (a *RecognizerAdapter) Recognize(ctx context.Context, audio []byte, mime st
 type AuthAdapter struct {
 	plugin *Plugin
 }
+
+func (a *AuthAdapter) Required() bool { return a.plugin.manifest.AuthRequired }
 
 func (a *AuthAdapter) Name() string { return a.plugin.manifest.Name }
 

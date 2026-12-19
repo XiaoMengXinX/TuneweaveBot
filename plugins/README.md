@@ -312,23 +312,21 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 | `Type` | 交互 | 需要实现 |
 | --- | --- | --- |
-| `AuthQR` | 宿主把 `Content` 渲染成二维码，轮询 `Poll` | `Authenticator` + `AuthPoller` |
+| `AuthQR` | `Content` 可传扫码文本或 `data:image/png;base64,...` 原图，宿主轮询 `Poll` | `Authenticator` + `AuthPoller` |
 | `AuthLink` | 宿主把 `Content` 作为链接发出，轮询 `Poll` | `Authenticator` + `AuthPoller` |
 | `AuthToken` | 宿主提示用户回复消息发送 token，收到后调 `Submit` | `Authenticator` + `AuthSubmitter` |
 
 `/login <provider>` 用默认交互；`/login <provider> token` 请求 token 交互（`Begin` 的 `mode`
 为 `"token"`）。一个插件可同时支持多种方式：按 `mode` 在 `Begin` 里返回不同的 `Type`。
 
-- `Status`：宿主启动时与每 30 分钟各查一次；返回未登录会暂停该 provider 的下载并每 2 小时
-  提醒管理员，直到恢复。网络错误不算失效，直接返回 error 即可。
+- `Status` 在启动时和之后每30分钟调用一次。网络错误直接返回 error。未登录时，`Manifest.AuthRequired` 为 true 的插件暂停新下载并每2小时提醒管理员，其余插件可继续提供访客服务。
+- `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌曲名、艺人和时长，宿主据此在备用平台匹配同曲。切换最多一次，缓存按实际来源存储。
+- `AuthChallenge.ExpiresIn` 指定二维码或链接的有效秒数，默认180秒。
 - `Poll`（二维码、链接）返回 `AuthState`，`State` 为 `AuthWaiting`/`AuthScanned`/`AuthSuccess`/`AuthExpired`。
 - `Submit`（token）返回同样的 `AuthState`；token 无效返回 `AuthExpired`。
 - 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
   `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
-- `Apply`：宿主把 `Credential` 广播到每个实例时调用，在这里更新内存状态并 `KVSet` 持久化，
-  使实例重建后仍能自动登录。
-
-凭据读取优先级建议：登录持久化的 KV > 配置文件里的字段。参见 `plugins/netease/auth.go`。
+- `Apply` 在已有调用结束后独占插件，依次更新每个常驻实例。所有实例的KV写入在同一事务中提交。任一实例失败时宿主回滚KV并丢弃本轮实例。新实例的 `Init` 会收到最近一次成功广播的 `credential`，优先使用它；重启后从配置或KV恢复。
 
 ---
 
@@ -341,6 +339,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
 | `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`instances`/`memory_mb`/`proxy`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
+| `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |
 | `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
 | `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |
 

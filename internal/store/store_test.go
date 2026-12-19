@@ -117,3 +117,21 @@ func TestSaveAfterDelete(t *testing.T) {
 		t.Errorf("重新缓存应恢复记录: %+v %v", song, ok)
 	}
 }
+
+func TestPluginKVCompareAndSwap(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "kv.db"))
+	for _, tt := range []struct {
+		old  []byte
+		next string
+		want bool
+	}{
+		{nil, "first", true}, {nil, "duplicate", false}, {[]byte("first"), "second", true}, {[]byte("first"), "late", false},
+	} {
+		if ok, err := st.PluginKVCompareAndSwap("test", "token", tt.old, []byte(tt.next)); err != nil || ok != tt.want {
+			t.Fatalf("%s: swapped=%v, err=%v", tt.next, ok, err)
+		}
+	}
+	if got, _, err := st.PluginKVGet("test", "token"); err != nil || string(got) != "second" {
+		t.Fatalf("value=%s, err=%v", got, err)
+	}
+}

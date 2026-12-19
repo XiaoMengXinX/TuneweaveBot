@@ -7,9 +7,13 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
-type fakeAuth struct{ name string }
+type fakeAuth struct {
+	name     string
+	optional bool
+}
 
-func (f fakeAuth) Name() string { return f.name }
+func (f fakeAuth) Required() bool { return !f.optional }
+func (f fakeAuth) Name() string   { return f.name }
 func (f fakeAuth) Status(context.Context) (provider.AuthStatus, error) {
 	return provider.AuthStatus{}, nil
 }
@@ -53,5 +57,15 @@ func TestManager(t *testing.T) {
 	}
 	if !m.Available("missing") {
 		t.Error("未注册 provider 仍应可用")
+	}
+}
+
+func TestGuestDownloads(t *testing.T) {
+	m := New(fakeAuth{name: "guest", optional: true}, fakeAuth{name: "account"})
+	for _, name := range m.Names() {
+		m.SetAvailable(name, false)
+	}
+	if m.Available("guest") || !m.CanDownload("guest") || m.CanDownload("account") || !m.CanDownload("public") {
+		t.Fatal("download availability must respect each provider's login requirement")
 	}
 }

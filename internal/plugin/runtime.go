@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -174,7 +175,6 @@ type instance struct {
 // 超时/崩溃的实例来不及删除自己在 scratch 下建的临时文件，这里顺带清理过期文件；
 // 任何调用都不会超过 CallTimeout，早于两倍超时的文件必然已无人使用。
 func (r *Runtime) discard(ctx context.Context, inst *instance) {
-	inst.state.closeMedia()
 	inst.state.endCall()
 	_ = inst.module.Close(ctx)
 	r.states.Delete(inst.name)
@@ -214,9 +214,6 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 	alloc := i.module.ExportedFunction("alloc")
 	dealloc := i.module.ExportedFunction("dealloc")
 	handle := i.module.ExportedFunction("handle")
-	if alloc == nil || dealloc == nil || handle == nil {
-		return fmt.Errorf("插件 %s 缺少 alloc/dealloc/handle 导出", i.name)
-	}
 	defer i.state.endCall()
 
 	// write 把数据复制进插件内存，返回的指针在调用结束时释放
@@ -234,19 +231,13 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 		}
 		return ptr, nil
 	}
-	free := func(ptr uint32) { _, _ = dealloc.Call(context.Background(), uint64(ptr)) }
-
 	inPtr, err := write(input)
 	if err != nil {
 		return err
 	}
-	defer free(inPtr)
 	blobPtr, err := write(blob)
 	if err != nil {
 		return err
-	}
-	if blobPtr != 0 {
-		defer free(blobPtr)
 	}
 
 	results, err := handle.Call(ctx, uint64(inPtr), uint64(len(input)), uint64(blobPtr), uint64(len(blob)))
@@ -260,7 +251,15 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 		return fmt.Errorf("读取插件输出失败")
 	}
 	raw := bytes.Clone(data)
-	free(outPtr)
+	// 超时会让 wazero 关闭模块并释放线性内存。只有正常返回后才能再进入 WASM。
+	for _, ptr := range [...]uint32{outPtr, blobPtr, inPtr} {
+		if ptr == 0 {
+			continue
+		}
+		if _, err := dealloc.Call(ctx, uint64(ptr)); err != nil {
+			return err
+		}
+	}
 
 	var resp response
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -288,30 +287,21 @@ type Plugin struct {
 	engine       wazero.Runtime
 	compiled     wazero.CompiledModule
 	memoryMB     int    // 单个实例的内存上限
-	recycleAt    uint32 // 常驻实例的内存超过这个字节数时换成新实例
+	recycleAt    uint64 // 常驻实例的内存超过这个字节数时换成新实例
 	config       json.RawMessage
 	httpClient   *http.Client // http.request 用，设置了插件代理时与 Runtime 的不同
 	allowedHosts []string
 	mediaCapable bool
-	pool         chan *instance
-	closed       atomic.Bool
+	pool         chan *instance // 每个位置对应一个实例，nil 表示下次取用时重建
 
-	// credential 在扫码登录后会更新，重建实例时须用最新值，否则会退回旧 cookie
-	credMu     sync.Mutex
+	// 普通调用（含临时实例和重建）各占一份，登录和关闭独占全部份额。
+	// 用 Weighted 让等待独占期间也能响应 context 取消。
+	calls      *semaphore.Weighted
+	closed     bool
 	credential string
 }
 
-func (p *Plugin) cred() string {
-	p.credMu.Lock()
-	defer p.credMu.Unlock()
-	return p.credential
-}
-
-func (p *Plugin) setCred(credential string) {
-	p.credMu.Lock()
-	p.credential = credential
-	p.credMu.Unlock()
-}
+const exclusive = math.MaxInt64
 
 func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Settings) (*Plugin, error) {
 	wasm, err := readPluginFile(wasmPath)
@@ -352,23 +342,19 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	}
 
 	// 阈值取初始化后的内存与上限的中点：实例刚建好时必然低于它，涨过一半余量才回收
-	p.recycleAt = uint32((uint64(probe.module.Memory().Size()) + uint64(p.memoryMB)<<20) / 2)
+	p.recycleAt = (probe.memoryBytes() + uint64(p.memoryMB)<<20) / 2
 
 	instances := settings.Instances
 	if instances == 0 {
 		instances = r.cfg.Instances
 	}
 	count := instanceCount(instances, manifest.Resources.Instances)
+	p.calls = semaphore.NewWeighted(exclusive)
 	p.pool = make(chan *instance, count)
 	p.pool <- probe
 	for i := 1; i < count; i++ {
-		inst, err := r.instantiate(ctx, p, p.manifest.Name, p.allowedHosts)
+		inst, err := p.newInstance(ctx)
 		if err != nil {
-			p.Close(ctx)
-			return nil, err
-		}
-		if err := r.initInstance(ctx, inst, ""); err != nil {
-			r.discard(ctx, inst)
 			p.Close(ctx)
 			return nil, err
 		}
@@ -388,7 +374,32 @@ func (p *Plugin) compile(ctx context.Context, wasm []byte) error {
 		_ = engine.Close(ctx)
 		return err
 	}
+	if err := checkExports(compiled); err != nil {
+		_ = engine.Close(ctx)
+		return err
+	}
 	p.engine, p.compiled = engine, compiled
+	return nil
+}
+
+func checkExports(module wazero.CompiledModule) error {
+	if len(module.ExportedMemories()) == 0 {
+		return errors.New("插件未导出线性内存")
+	}
+	funcs := module.ExportedFunctions()
+	for _, f := range []struct {
+		name            string
+		params, results []api.ValueType
+	}{
+		{"alloc", []byte{api.ValueTypeI32}, []byte{api.ValueTypeI32}},
+		{"dealloc", []byte{api.ValueTypeI32}, nil},
+		{"handle", []byte{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}, []byte{api.ValueTypeI64}},
+	} {
+		def := funcs[f.name]
+		if def == nil || !bytes.Equal(def.ParamTypes(), f.params) || !bytes.Equal(def.ResultTypes(), f.results) {
+			return fmt.Errorf("插件导出 %s 与 ABI v%d 不兼容", f.name, ABI)
+		}
+	}
 	return nil
 }
 
@@ -493,24 +504,34 @@ func (r *Runtime) initInstance(ctx context.Context, inst *instance, credential s
 	return nil
 }
 
+func (p *Plugin) newInstance(ctx context.Context) (*instance, error) {
+	r := p.runtime
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
+	defer cancel()
+	inst, err := r.instantiate(ctx, p, p.manifest.Name, p.allowedHosts)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.initInstance(ctx, inst, p.credential); err != nil {
+		r.discard(context.Background(), inst)
+		return nil, err
+	}
+	return inst, nil
+}
+
 func (p *Plugin) acquire(ctx context.Context) (*instance, error) {
 	select {
 	case inst := <-p.pool:
-		return inst, nil
+		if inst != nil {
+			return inst, nil
+		}
+		inst, err := p.newInstance(ctx)
+		if err != nil {
+			p.pool <- nil
+		}
+		return inst, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	}
-}
-
-func (p *Plugin) release(inst *instance) {
-	if p.closed.Load() {
-		p.runtime.discard(context.Background(), inst)
-		return
-	}
-	select {
-	case p.pool <- inst:
-	default:
-		p.runtime.discard(context.Background(), inst)
 	}
 }
 
@@ -518,41 +539,70 @@ func (p *Plugin) release(inst *instance) {
 func (p *Plugin) call(ctx context.Context, action string, payload any, blob []byte, out any) (err error) {
 	start := time.Now()
 	defer func() { p.logCall(action, time.Since(start), err) }()
-	if heavyActions[action] {
-		return p.callFresh(ctx, action, payload, blob, out)
-	}
-	callCtx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
+	r := p.runtime
+	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
 	defer cancel()
+	heavy := heavyActions[action]
+	if heavy {
+		if err := r.tasks.Acquire(callCtx, 1); err != nil {
+			return err
+		}
+		defer r.tasks.Release(1)
+	}
+	if err := p.calls.Acquire(callCtx, 1); err != nil {
+		return err
+	}
+	defer p.calls.Release(1)
+	if p.closed {
+		return errors.New("插件已关闭")
+	}
 
-	inst, err := p.acquire(callCtx)
+	var inst *instance
+	if heavy {
+		inst, err = p.newInstance(callCtx)
+	} else {
+		inst, err = p.acquire(callCtx)
+	}
 	if err != nil {
 		return err
 	}
 	err = inst.call(callCtx, action, payload, blob, out)
-	pe, failed := errors.AsType[*pluginError](err)
-	if err == nil || failed {
-		p.recycle(ctx, inst)
-		if failed {
-			return mapError(pe)
-		}
-		return nil
+	pe, businessError := errors.AsType[*pluginError](err)
+	switch {
+	case heavy:
+		r.discard(context.Background(), inst)
+	case err != nil && !businessError:
+		// 超时或 trap 后把空位交回池，重建使用下一次调用的时间预算。
+		r.discard(context.Background(), inst)
+		p.pool <- nil
+	default:
+		p.recycle(callCtx, inst)
 	}
-	// 超时、trap 或内存错误：丢弃实例并补一个
-	p.runtime.discard(context.Background(), inst)
-	p.replace(ctx)
+	if businessError {
+		return mapError(pe)
+	}
 	return err
 }
 
-// recycle 把用完的常驻实例放回池中。wasm 线性内存只增不减，处理过大响应的实例会一直
-// 占着峰值内存，所以超过 recycleAt 时换成新实例。
+// 4 GiB 时 wazero 的 Memory.Size 会溢出，按 64 KiB 页数计算。
+func (i *instance) memoryBytes() uint64 {
+	pages, _ := i.module.Memory().Grow(0)
+	return uint64(pages) << 16
+}
+
+// wasm 线性内存只增不减，超过 recycleAt 时换成新实例。
 func (p *Plugin) recycle(ctx context.Context, inst *instance) {
-	if inst.module.Memory().Size() <= p.recycleAt {
-		p.release(inst)
-		return
+	if size := inst.memoryBytes(); size > p.recycleAt {
+		log := p.runtime.log.WithField("plugin", p.manifest.Name)
+		log.Debugf("常驻实例内存达到 %dMiB，重建实例", size>>20)
+		p.runtime.discard(context.Background(), inst)
+		var err error
+		inst, err = p.newInstance(ctx)
+		if err != nil {
+			log.Errorf("重建插件实例失败: %v", err)
+		}
 	}
-	p.runtime.log.WithField("plugin", p.manifest.Name).Debugf("常驻实例内存达到 %dMiB，重建实例", inst.module.Memory().Size()>>20)
-	p.runtime.discard(context.Background(), inst)
-	p.replace(ctx)
+	p.pool <- inst
 }
 
 // logCall 以 debug 级别记录一次插件调用；临时实例的耗时包含排队等待。
@@ -575,98 +625,60 @@ var heavyActions = map[string]bool{
 	"recognizer.recognize": true,
 }
 
-// callFresh 在临时实例中执行重任务，结束即销毁。这样常驻池不会被下载占满，
-// 搜索等轻量调用无需排队；wasm 内存只增不减，销毁实例也是归还峰值内存的唯一方式。
-func (p *Plugin) callFresh(ctx context.Context, action string, payload any, blob []byte, out any) error {
-	r := p.runtime
-	if err := r.tasks.Acquire(ctx, 1); err != nil {
-		return err
-	}
-	defer r.tasks.Release(1)
-
-	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
-	defer cancel()
-	inst, err := r.instantiate(callCtx, p, p.manifest.Name, p.allowedHosts)
-	if err != nil {
-		return err
-	}
-	defer r.discard(context.Background(), inst)
-	if err := r.initInstance(callCtx, inst, p.cred()); err != nil {
-		return err
-	}
-	err = inst.call(callCtx, action, payload, blob, out)
-	if pe, ok := errors.AsType[*pluginError](err); ok {
-		return mapError(pe)
-	}
-	return err
-}
-
-// broadcastCredential 执行 auth.apply 并记录最新凭据，供重建实例复用。
+// broadcastCredential 独占插件，所有实例都接受新凭据后才供后续 init 使用。
 func (p *Plugin) broadcastCredential(ctx context.Context, credential string) error {
-	err := p.broadcast(ctx, "auth.apply", map[string]string{"credential": credential})
-	// 即便部分实例失败，也记录新凭据：重建实例会用它，优于退回加载时的旧值
-	p.setCred(credential)
-	return err
-}
-
-// broadcast 对池内每个实例各执行一次动作（如 auth.apply），避免多实例凭据不一致。
-func (p *Plugin) broadcast(ctx context.Context, action string, payload any) error {
-	if p.closed.Load() {
-		return nil
-	}
-	callCtx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
-	defer cancel()
-
-	count := len(p.pool)
-	var firstErr error
-	for range count {
-		var inst *instance
-		select {
-		case inst = <-p.pool:
-		case <-callCtx.Done():
-			return callCtx.Err()
-		}
-		err := inst.call(callCtx, action, payload, nil, nil)
-		if err == nil {
-			p.release(inst)
-			continue
-		}
-		// 业务错误不代表实例损坏，释放回池即可；仅 trap/超时/内存错误才丢弃
-		if pe, ok := errors.AsType[*pluginError](err); ok {
-			p.release(inst)
-			if firstErr == nil {
-				firstErr = mapError(pe)
-			}
-			continue
-		}
-		p.runtime.discard(context.Background(), inst)
-		p.replace(ctx)
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
-}
-
-func (p *Plugin) replace(ctx context.Context) {
-	if p.closed.Load() {
-		return
-	}
-	// 用不随调用方取消的 ctx 重建，否则调用被取消后实例池会越缩越小直至挂死
-	ctx = context.WithoutCancel(ctx)
 	ctx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
 	defer cancel()
-	inst, err := p.runtime.instantiate(ctx, p, p.manifest.Name, p.allowedHosts)
+	if err := p.calls.Acquire(ctx, exclusive); err != nil {
+		return err
+	}
+	defer p.calls.Release(exclusive)
+	if p.closed {
+		return errors.New("插件已关闭")
+	}
+
+	instances := make([]*instance, 0, cap(p.pool))
+	defer func() {
+		for _, inst := range instances {
+			p.pool <- inst
+		}
+	}()
+	for range cap(p.pool) {
+		inst, err := p.acquire(ctx)
+		if err != nil {
+			return err
+		}
+		instances = append(instances, inst)
+	}
+
+	payload := map[string]string{"credential": credential}
+	err := p.runtime.store.PluginTransaction(ctx, func(tx *store.Store) error {
+		for _, inst := range instances {
+			inst.state.kv = tx
+			err := inst.call(ctx, "auth.apply", payload, nil, nil)
+			inst.state.kv = p.runtime.store
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if pe, ok := errors.AsType[*pluginError](err); ok {
+				return mapError(pe)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		p.runtime.log.WithField("plugin", p.manifest.Name).Errorf("重建插件实例失败: %v", err)
-		return
+		// 数据库回滚后，实例内的凭据也必须重新初始化。
+		for i, inst := range instances {
+			p.runtime.discard(context.Background(), inst)
+			instances[i] = nil
+		}
+		return err
 	}
-	if err := p.runtime.initInstance(ctx, inst, p.cred()); err != nil {
-		p.runtime.discard(ctx, inst)
-		p.runtime.log.WithField("plugin", p.manifest.Name).Errorf("初始化重建实例失败: %v", err)
-		return
-	}
-	p.release(inst)
+	p.credential = credential
+	return nil
 }
 
 var hintRe = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -683,16 +695,17 @@ func pluginNameHint(path string) string {
 }
 
 func (p *Plugin) Close(ctx context.Context) {
-	if !p.closed.CompareAndSwap(false, true) {
+	_ = p.calls.Acquire(context.WithoutCancel(ctx), exclusive)
+	defer p.calls.Release(exclusive)
+	if p.closed {
 		return
 	}
-	for {
-		select {
-		case inst := <-p.pool:
+	p.closed = true
+	close(p.pool)
+	for inst := range p.pool {
+		if inst != nil {
 			p.runtime.discard(ctx, inst)
-		default:
-			_ = p.engine.Close(ctx)
-			return
 		}
 	}
+	_ = p.engine.Close(ctx)
 }

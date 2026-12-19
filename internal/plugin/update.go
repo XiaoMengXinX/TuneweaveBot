@@ -106,6 +106,9 @@ func (m *Manager) ApplyUpdate(ctx context.Context, name string) (Update, error) 
 	if got.Name != p.manifest.Name || got.Version != latest.Version || got.BuildTime != latest.BuildTime {
 		return Update{}, fmt.Errorf("下载的插件（%s %s %s）与 version.json 不一致", got.Name, got.Version, got.BuildTime)
 	}
+	if name == m.defaultName && !got.has("provider") {
+		return Update{}, fmt.Errorf("默认插件 %s 的新版本缺少 provider 能力", name)
+	}
 	if err := backupFile(p.path); err != nil {
 		return Update{}, fmt.Errorf("备份旧插件失败: %w", err)
 	}

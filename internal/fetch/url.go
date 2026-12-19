@@ -10,7 +10,7 @@ import (
 
 // ValidateURL 校验插件返回的下载地址：只允许 http/https，且（默认）不指向
 // 环回、私网、链路本地或未指定地址，避免插件把宿主当作 SSRF 跳板。
-func ValidateURL(raw string, allowPrivate bool) error {
+func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("下载地址无效: %w", err)
@@ -31,7 +31,7 @@ func ValidateURL(raw string, allowPrivate bool) error {
 		}
 		return nil
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return fmt.Errorf("解析下载地址失败: %w", err)
 	}

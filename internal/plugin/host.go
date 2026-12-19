@@ -52,6 +52,8 @@ type instanceState struct {
 
 // endCall 释放一次插件调用期间占用的宿主资源。
 func (s *instanceState) endCall() {
+	s.pending = nil
+	s.closeMedia()
 	for id := range s.streams {
 		s.closeStream(id)
 	}
@@ -143,6 +145,7 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		Level   string `json:"level"`
 		Message string `json:"message"`
 		Key     string `json:"key"`
+		Old     []byte `json:"old"`
 		Stream  uint32 `json:"stream"`
 		Ext     string `json:"ext"`
 		Token   string `json:"token"`
@@ -195,6 +198,12 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		}
 		return okResponse(struct{}{})
 
+	case "kv.cas":
+		swapped, err := s.kv.PluginKVCompareAndSwap(s.plugin, in.Key, in.Old, bytes.Clone(blob))
+		if err != nil {
+			return nil, err
+		}
+		return okResponse(swapped)
 	case "kv.delete":
 		if err := s.kv.PluginKVDelete(s.plugin, in.Key); err != nil {
 			return nil, err
@@ -338,11 +347,10 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		cancel()
-		s.logDebug("HTTP %s %s 失败，耗时 %s: %v", req.Method, logURL(u), time.Since(start).Round(time.Millisecond), err)
-		// 插件的 http.Client 会再加上方法与地址，这里只回传底层原因
 		if ue, ok := errors.AsType[*url.Error](err); ok {
-			return nil, ue.Err
+			err = ue.Err
 		}
+		s.logDebug("HTTP %s %s 失败，耗时 %s: %v", req.Method, logURL(u), time.Since(start).Round(time.Millisecond), err)
 		return nil, err
 	}
 	s.logDebug("HTTP %s %s -> %d，耗时 %s", req.Method, logURL(u), resp.StatusCode, time.Since(start).Round(time.Millisecond))

@@ -72,17 +72,18 @@ func init() {
 
 func main() {}
 
-func initPlugin(c *pluginsdk.Context, _ string) error {
+func initPlugin(c *pluginsdk.Context, credential string) error {
 	cfg := Config{Level: "hires"}
 	if err := c.Config(&cfg); err != nil {
 		return pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "invalid plugin config")
 	}
 	client = newAPIClient(pluginsdk.NewHTTPClient(), cfg.Level)
 
-	// 凭据优先级：登录持久化的 KV > 配置文件 music_u
-	credential := cfg.MusicU
-	if value, found, err := c.KVGet("music_u"); err == nil && found {
-		credential = string(value)
+	if credential == "" {
+		credential = cfg.MusicU
+		if value, found, err := c.KVGet("music_u"); err == nil && found {
+			credential = string(value)
+		}
 	}
 	if credential != "" {
 		client.SetMUSICU(credential)

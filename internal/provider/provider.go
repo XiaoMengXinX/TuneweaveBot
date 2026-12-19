@@ -90,7 +90,7 @@ type AuthChallenge struct {
 	Type      string // qr | link | token
 	Content   string // qr：二维码内容；link：打开的链接；token：给用户的提示文案
 	Key       string // 轮询或提交 key
-	ExpiresIn int    // 秒
+	ExpiresIn int    `json:"expires_in"` // 秒
 }
 
 // Persist 指示宿主把凭据写回配置的哪个键。
@@ -109,6 +109,7 @@ type AuthState struct {
 
 // Authenticator 是可选的登录能力。
 type Authenticator interface {
+	Required() bool
 	Name() string
 	Status(ctx context.Context) (AuthStatus, error)
 	Begin(ctx context.Context, mode string) (*AuthChallenge, error)

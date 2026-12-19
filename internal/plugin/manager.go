@@ -151,6 +151,11 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		return err
 	}
 	m.auths = auth.New(authenticators...)
+	for _, p := range m.plugins {
+		if err := os.Remove(backupPath(p.path)); err != nil && !os.IsNotExist(err) {
+			m.runtime.log.Warnf("删除插件 %s 的更新备份失败: %v", p.manifest.Name, err)
+		}
+	}
 	return nil
 }
 
@@ -368,14 +373,11 @@ func (m *Manager) Rollbacks() []Rollback {
 }
 
 // loadWithRollback 加载插件；失败且存在更新前的备份时，恢复备份再加载一次。
-// 新版本加载成功后删除备份。
+// 整组插件与默认 provider 验证成功后再清理备份。
 func (m *Manager) loadWithRollback(ctx context.Context, name, path string, settings Settings) (*Plugin, error) {
 	p, err := m.runtime.loadPlugin(ctx, path, settings)
 	backup := backupPath(path)
 	if err == nil {
-		if rmErr := os.Remove(backup); rmErr != nil && !os.IsNotExist(rmErr) {
-			m.runtime.log.Warnf("删除插件 %s 的更新备份失败: %v", name, rmErr)
-		}
 		return p, nil
 	}
 	if _, statErr := os.Stat(backup); statErr != nil {

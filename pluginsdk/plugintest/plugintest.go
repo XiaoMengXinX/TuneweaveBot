@@ -17,6 +17,7 @@ package plugintest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
@@ -50,10 +52,11 @@ type Host struct {
 	// Media 是已 Close 的媒体写入内容，键为 MediaSink.Ref()。
 	Media map[string][]byte
 
-	dir     string
-	seq     uint32
-	streams map[uint32]io.ReadCloser
-	sinks   map[string]*bytes.Buffer
+	dir       string
+	seq       uint32
+	streams   map[uint32]io.ReadCloser
+	sinks     map[string]*bytes.Buffer
+	downloads []string
 }
 
 // New 安装一个假宿主，测试结束时恢复。使用假宿主的测试不能并行。
@@ -67,14 +70,27 @@ func New(t testing.TB) *Host {
 	}
 	previous := hostlink.Current
 	hostlink.Current = link{h}
-	t.Cleanup(func() { hostlink.Current = previous })
+	t.Cleanup(func() { h.endCall(); hostlink.Current = previous })
 	return h
+}
+
+func (h *Host) endCall() {
+	for id, body := range h.streams {
+		_ = body.Close()
+		delete(h.streams, id)
+	}
+	clear(h.sinks)
+	for _, path := range h.downloads {
+		_ = os.Remove(path)
+	}
+	h.downloads = nil
 }
 
 // Call 像宿主一样调用已 Register 的插件：action 与 payload 见插件开发文档的
 // “能力与接口”一节，blob 是随请求传递的原始字节（如识曲音频），结果解码到 out。
 // 插件返回的错误是 *pluginsdk.Error。
 func (h *Host) Call(action string, payload any, blob []byte, out any) error {
+	defer h.endCall()
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -103,15 +119,17 @@ func (h *Host) Call(action string, payload any, blob []byte, out any) error {
 // hostCall 执行一次插件发来的宿主调用，返回响应数据。
 func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 	var in struct {
-		Level   string      `json:"level"`
-		Message string      `json:"message"`
-		Key     string      `json:"key"`
-		Method  string      `json:"method"`
-		URL     string      `json:"url"`
-		Headers http.Header `json:"headers"`
-		Stream  uint32      `json:"stream"`
-		Ext     string      `json:"ext"`
-		Token   string      `json:"token"`
+		Level     string      `json:"level"`
+		Message   string      `json:"message"`
+		Key       string      `json:"key"`
+		Old       []byte      `json:"old"`
+		Method    string      `json:"method"`
+		URL       string      `json:"url"`
+		TimeoutMS int64       `json:"timeout_ms"`
+		Headers   http.Header `json:"headers"`
+		Stream    uint32      `json:"stream"`
+		Ext       string      `json:"ext"`
+		Token     string      `json:"token"`
 	}
 	// media.download 的 headers 是另一种结构，由 download 自行解码
 	if name != "media.download" {
@@ -135,6 +153,13 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 	case "kv.set":
 		h.KV[in.Key] = bytes.Clone(blob)
 		return nil, nil
+	case "kv.cas":
+		prev, found := h.KV[in.Key]
+		if found != (in.Old != nil) || !bytes.Equal(prev, in.Old) {
+			return false, nil
+		}
+		h.KV[in.Key] = bytes.Clone(blob)
+		return true, nil
 	case "kv.delete":
 		delete(h.KV, in.Key)
 		return nil, nil
@@ -145,7 +170,7 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 		}
 		return map[string]any{"keys": keys}, nil
 	case "http.request":
-		resp, err := h.roundTrip(in.Method, in.URL, in.Headers, blob)
+		resp, err := h.roundTrip(in.Method, in.URL, in.Headers, blob, in.TimeoutMS)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +212,17 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 	return nil, fmt.Errorf("unknown host call %q", name)
 }
 
-func (h *Host) roundTrip(method, url string, headers http.Header, body []byte) (*http.Response, error) {
+type timedBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b timedBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (h *Host) roundTrip(method, url string, headers http.Header, body []byte, timeoutMS int64) (*http.Response, error) {
 	if h.Transport == nil {
 		return nil, errors.New("plugintest: Host.Transport is not set")
 	}
@@ -198,12 +233,24 @@ func (h *Host) roundTrip(method, url string, headers http.Header, body []byte) (
 	for key, values := range headers {
 		req.Header[key] = values
 	}
+	var cancel context.CancelFunc
+	if timeoutMS > 0 {
+		var ctx context.Context
+		ctx, cancel = context.WithTimeout(req.Context(), time.Duration(timeoutMS)*time.Millisecond)
+		req = req.WithContext(ctx)
+	}
 	resp, err := h.Transport.RoundTrip(req)
 	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
 		return nil, err
 	}
 	if resp.Body == nil {
 		resp.Body = http.NoBody
+	}
+	if cancel != nil {
+		resp.Body = timedBody{resp.Body, cancel}
 	}
 	return resp, nil
 }
@@ -220,7 +267,7 @@ func (h *Host) download(req []byte) (any, error) {
 	for key, value := range in.Headers {
 		headers.Set(key, value)
 	}
-	resp, err := h.roundTrip(http.MethodGet, in.URL, headers, nil)
+	resp, err := h.roundTrip(http.MethodGet, in.URL, headers, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +279,7 @@ func (h *Host) download(req []byte) (any, error) {
 		return nil, err
 	}
 	defer file.Close()
+	h.downloads = append(h.downloads, path)
 	size, err := io.Copy(file, resp.Body)
 	if err != nil {
 		return nil, err

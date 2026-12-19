@@ -83,6 +83,13 @@ func (c *Context) KVSet(key string, value []byte) error {
 	return callHost("kv.set", map[string]string{"key": key}, value, nil)
 }
 
+// KVCompareAndSwap 仅当当前值等于 old 时写入。old 为 nil 表示仅在键不存在时创建。
+func (c *Context) KVCompareAndSwap(key string, old, value []byte) (bool, error) {
+	var swapped bool
+	err := callHost("kv.cas", map[string]any{"key": key, "old": old}, value, &swapped)
+	return swapped, err
+}
+
 // KVDelete 删除键。
 func (c *Context) KVDelete(key string) error {
 	return callHost("kv.delete", map[string]string{"key": key}, nil, nil)

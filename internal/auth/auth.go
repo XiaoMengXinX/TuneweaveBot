@@ -53,6 +53,14 @@ func (m *Manager) Available(name string) bool {
 	return m.available[name]
 }
 
+// CanDownload 允许支持匿名访问的平台在未登录时继续提供公开歌曲。
+func (m *Manager) CanDownload(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.auths[name]
+	return !ok || !a.Required() || m.available[name]
+}
+
 // SetAvailable 更新状态并返回是否发生变化。
 func (m *Manager) SetAvailable(name string, ok bool) bool {
 	m.mu.Lock()

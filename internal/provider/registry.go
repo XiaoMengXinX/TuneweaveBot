@@ -68,7 +68,7 @@ func (r *Registry) Enabled() []Provider {
 
 // Match 先识别 provider:id，再按默认 provider、注册顺序尝试各 provider 的 Match。
 func (r *Registry) Match(ctx context.Context, text string) (*Ref, Provider, bool) {
-	if ref, p, ok := r.matchExplicit(text); ok {
+	if ref, p, ok := r.matchExplicit(ctx, text); ok {
 		return ref, p, true
 	}
 	order := make([]string, 0, len(r.order))
@@ -127,7 +127,7 @@ func mayMatch(p Provider, text string) bool {
 	return false
 }
 
-func (r *Registry) matchExplicit(text string) (*Ref, Provider, bool) {
+func (r *Registry) matchExplicit(ctx context.Context, text string) (*Ref, Provider, bool) {
 	text = strings.TrimSpace(text)
 	name, id, ok := strings.Cut(text, ":")
 	if !ok || name == "" || id == "" {
@@ -137,6 +137,10 @@ func (r *Registry) matchExplicit(text string) (*Ref, Provider, bool) {
 	p, ok := r.Lookup(name)
 	if !ok {
 		return nil, nil, false
+	}
+	// 插件可识别带前缀的别名并标记需要归一的 ID。
+	if ref, ok := r.MatchProvider(ctx, p.Name(), text); ok {
+		return ref, p, true
 	}
 	return &Ref{Provider: p.Name(), ID: id}, p, true
 }

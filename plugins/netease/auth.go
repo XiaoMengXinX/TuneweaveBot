@@ -37,15 +37,13 @@ func (authenticator) Begin(_ *pluginsdk.Context, mode string) (*pluginsdk.AuthCh
 
 // Submit 校验用户提交的 MUSIC_U，成功则返回凭据供宿主持久化。
 func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.AuthState, error) {
-	// 校验要用待提交的 token 发请求；没有通过时换回原凭据，这个实例才不会掉登录
 	prev := client.swapMUSICU(token)
+	defer client.SetMUSICU(prev)
 	valid, err := client.LoginStatusValid()
 	if err != nil {
-		client.SetMUSICU(prev)
 		return nil, err
 	}
 	if !valid {
-		client.SetMUSICU(prev)
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	}
 	return &pluginsdk.AuthState{
@@ -80,8 +78,5 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 
 func (authenticator) Apply(c *pluginsdk.Context, credential string) error {
 	client.SetMUSICU(credential)
-	if err := c.KVSet("music_u", []byte(credential)); err != nil {
-		c.Log(pluginsdk.LevelWarn, "保存 MUSIC_U 失败: "+err.Error())
-	}
-	return nil
+	return c.KVSet("music_u", []byte(credential))
 }

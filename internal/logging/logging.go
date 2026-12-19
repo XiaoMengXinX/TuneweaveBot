@@ -109,6 +109,11 @@ func (g *gormLogger) Error(ctx context.Context, msg string, args ...any) {
 	}
 }
 
+// plugin_kv 等表的参数中包含登录凭据，日志只保留 SQL 占位符。
+func (*gormLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	return sql, nil
+}
+
 func (g *gormLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
 	if g.level <= logger.Silent {
 		return

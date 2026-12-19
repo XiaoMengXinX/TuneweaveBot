@@ -85,7 +85,11 @@ func (s *instanceState) mediaClose(token string) error {
 		_ = os.Remove(sink.tmpPath)
 		return fmt.Errorf("media closed with no data")
 	}
-	return os.Rename(sink.tmpPath, sink.path)
+	if err := os.Rename(sink.tmpPath, sink.path); err != nil {
+		_ = os.Remove(sink.tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (s *instanceState) mediaAbort(token string) {
@@ -98,7 +102,7 @@ func (s *instanceState) mediaAbort(token string) {
 	_ = os.Remove(sink.tmpPath)
 }
 
-// closeMedia 丢弃实例时清掉所有未完成的写入会话。
+// closeMedia 调用结束时清掉所有未完成的写入会话。
 func (s *instanceState) closeMedia() {
 	for token := range s.mediaSinks {
 		s.mediaAbort(token)

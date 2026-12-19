@@ -148,6 +148,11 @@ type PluginKV struct {
 
 func (PluginKV) TableName() string { return "plugin_kv" }
 
+// PluginTransaction 让一次登录广播的所有实例共享同一笔事务。
+func (s *Store) PluginTransaction(ctx context.Context, apply func(*Store) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return apply(&Store{db: tx}) })
+}
+
 func (s *Store) PluginKVGet(plugin, key string) ([]byte, bool, error) {
 	var row PluginKV
 	err := s.db.Where("plugin = ? AND key = ?", plugin, key).First(&row).Error
@@ -166,6 +171,17 @@ func (s *Store) PluginKVSet(plugin, key string, value []byte) error {
 		Columns:   []clause.Column{{Name: "plugin"}, {Name: "key"}},
 		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
 	}).Create(&row).Error
+}
+
+// PluginKVCompareAndSwap 在数据库内比较旧值，防止慢请求覆盖其他实例的新状态。
+func (s *Store) PluginKVCompareAndSwap(plugin, key string, old, value []byte) (bool, error) {
+	var result *gorm.DB
+	if old == nil {
+		result = s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&PluginKV{Plugin: plugin, Key: key, Value: value})
+	} else {
+		result = s.db.Model(&PluginKV{}).Where("plugin = ? AND key = ? AND value = ?", plugin, key, old).Update("value", value)
+	}
+	return result.RowsAffected == 1, result.Error
 }
 
 func (s *Store) PluginKVDelete(plugin, key string) error {

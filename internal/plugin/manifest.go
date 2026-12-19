@@ -24,6 +24,7 @@ type Manifest struct {
 	Code             string        `json:"code"`
 	Capabilities     []string      `json:"capabilities"`
 	AuthRequired     bool          `json:"auth_required"`
+	AuthFallback     string        `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
 	DefaultTagFormat string        `json:"default_tag_format"`
 	Commands         []Command     `json:"commands"`
 	Resources        Resources     `json:"resources"`

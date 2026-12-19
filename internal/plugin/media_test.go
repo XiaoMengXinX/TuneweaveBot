@@ -126,3 +126,13 @@ func TestSanitizeExt(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaEndCall(t *testing.T) {
+	s := mediaState(t, true)
+	token := openMedia(t, s)
+	path := s.mediaSinks[token].tmpPath
+	s.endCall()
+	if _, err := os.Stat(path); !os.IsNotExist(err) || len(s.mediaSinks) != 0 {
+		t.Fatal("unfinished sink survived the call")
+	}
+}

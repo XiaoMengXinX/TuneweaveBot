@@ -51,7 +51,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if !hostAllowed(u.Hostname(), s.allowedHosts) {
 		return nil, fmt.Errorf("host %q not allowed for plugin %s", u.Hostname(), s.plugin)
 	}
-	if err := fetch.ValidateURL(in.URL, s.allowPrivate); err != nil {
+	if err := fetch.ValidateURL(ctx, in.URL, s.allowPrivate); err != nil {
 		return nil, err
 	}
 	start := time.Now()

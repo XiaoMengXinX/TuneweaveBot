@@ -102,7 +102,7 @@ type AuthStatus struct {
 
 // AuthChallenge.Type 的取值，决定宿主与用户的交互方式。
 const (
-	AuthQR    = "qr"    // Content 渲染成二维码，宿主轮询 AuthPoller
+	AuthQR    = "qr"    // Content 为扫码文本或 data:image/png;base64,...，宿主轮询 AuthPoller
 	AuthLink  = "link"  // Content 作为链接发出，宿主轮询 AuthPoller
 	AuthToken = "token" // Content 是提示文案，用户回复后宿主调用 AuthSubmitter
 )
@@ -153,6 +153,7 @@ type Manifest struct {
 	Code       string `json:"code"` // ^[a-z0-9]{1,8}$，用于 Telegram 回调参数
 	// AuthRequired 为 true 时，未登录会暂停该插件的下载。
 	AuthRequired     bool      `json:"auth_required"`
+	AuthFallback     string    `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
 	DefaultTagFormat string    `json:"default_tag_format,omitempty"`
 	Commands         []Command `json:"commands,omitempty"`
 	Resources        Resources `json:"resources,omitzero"`

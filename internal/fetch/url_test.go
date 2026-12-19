@@ -21,7 +21,7 @@ func TestValidateURL(t *testing.T) {
 		{url: "https://127.0.0.1/a.mp3", allowPrivate: true},
 		{url: "https://192.168.1.1/a.mp3", allowPrivate: true},
 	} {
-		if err := ValidateURL(tt.url, tt.allowPrivate); (err != nil) != tt.wantErr {
+		if err := ValidateURL(t.Context(), tt.url, tt.allowPrivate); (err != nil) != tt.wantErr {
 			t.Errorf("ValidateURL(%q, %v) = %v, want error %v", tt.url, tt.allowPrivate, err, tt.wantErr)
 		}
 	}
