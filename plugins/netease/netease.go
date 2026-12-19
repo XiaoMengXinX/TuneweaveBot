@@ -131,9 +131,16 @@ var searchEndpoints = [...]searchEndpoint{
 	},
 }
 
-// isRateLimitCode 判断搜索接口是否返回了风控（操作频繁）。
 func isRateLimitCode(code int) bool {
-	return code == 405 || code == 406
+	return code == 405 || code == 406 || code == 429
+}
+
+func apiFailure(endpoint string, code int) error {
+	kind := pluginsdk.CodeInternal
+	if isRateLimitCode(code) {
+		kind = pluginsdk.CodeRateLimited
+	}
+	return pluginsdk.Fail(kind, fmt.Sprintf("netease %s (code %d)", endpoint, code))
 }
 
 func (c *apiClient) searchAvailable(ctx *pluginsdk.Context, i int, now time.Time) bool {
@@ -259,5 +266,12 @@ func (c *apiClient) LoginStatusValid() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return result.Code == 200 && result.Profile.UserId != 0, nil
+	switch result.Code {
+	case 200:
+		return result.Profile.UserId != 0, nil
+	case 301:
+		return false, nil
+	default:
+		return false, apiFailure(api.LoginStatusAPI, result.Code)
+	}
 }
