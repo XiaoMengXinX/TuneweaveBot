@@ -92,7 +92,7 @@ func newTestApp(tg *tgb.Bot) *App {
 		musicSem:     semaphore.NewWeighted(int64(cfg.Download.Concurrency)),
 		loginWatches: map[string]*loginWatch{},
 		tg:           tg,
-		me:           &models.User{ID: 1, Username: "testbot"},
+		me:           &models.BotFullInfo{ID: 1, Username: "testbot"},
 		usernames:    []string{"testbot"},
 		uploadClient: http.DefaultClient,
 		log:          log,
@@ -259,6 +259,11 @@ func TestMatchCommand(t *testing.T) {
 }
 
 func TestBotUsernames(t *testing.T) {
+	me := &models.BotFullInfo{Username: "Tuneweave_app", ActiveUsernames: []string{"Music163bot", "tuneweave_app"}}
+	if got := botUsernames(t.Context(), nil, me); !slices.Equal(got, []string{"Tuneweave_app", "Music163bot"}) {
+		t.Fatalf("getMe usernames = %v", got)
+	}
+
 	for _, c := range []struct {
 		name string
 		resp string
@@ -276,7 +281,7 @@ func TestBotUsernames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := botUsernames(context.Background(), tg, &models.User{ID: 1, Username: "Tuneweave_app"})
+		got := botUsernames(context.Background(), tg, &models.BotFullInfo{ID: 1, Username: "Tuneweave_app"})
 		srv.Close()
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: usernames = %v, want %v", c.name, got, c.want)

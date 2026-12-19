@@ -50,7 +50,7 @@ type App struct {
 	cfg           *config.Config
 	cfgPath       string
 	tg            *tgb.Bot
-	me            *models.User
+	me            *models.BotFullInfo
 	store         *store.Store
 	plugins       *plugin.Manager
 	providers     *provider.Registry
@@ -296,15 +296,18 @@ func (a *App) command(tg *tgb.Bot, name string, h tgb.HandlerFunc, m ...tgb.Midd
 	tg.RegisterHandlerMatchFunc(matchCommand(name, a.usernames), h, m...)
 }
 
-// botUsernames 返回 bot 的全部有效用户名（主用户名在前）。getMe 只给出主用户名，
-// 通过 Fragment 获得的其他用户名只在 getChat 的 active_usernames 中；获取失败时只用主用户名。
-func botUsernames(ctx context.Context, tg *tgb.Bot, me *models.User) []string {
+func botUsernames(ctx context.Context, tg *tgb.Bot, me *models.BotFullInfo) []string {
 	names := []string{me.Username}
-	chat, err := tg.GetChat(ctx, &tgb.GetChatParams{ChatID: me.ID})
-	if err != nil {
-		return names
+	active := me.ActiveUsernames
+	// 旧版自建 Bot API 只在 getChat 中返回别名。
+	if active == nil {
+		chat, err := tg.GetChat(ctx, &tgb.GetChatParams{ChatID: me.ID})
+		if err != nil {
+			return names
+		}
+		active = chat.ActiveUsernames
 	}
-	for _, u := range chat.ActiveUsernames {
+	for _, u := range active {
 		if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, u) }) {
 			names = append(names, u)
 		}
