@@ -134,6 +134,18 @@ func TestRuntimeCredential(t *testing.T) {
 		t.Fatalf("Apply hang = %v", err)
 	}
 	check(ref.ID, 0)
+	if _, err := auth.Begin(ctx, "panic"); err == nil {
+		t.Fatal("expected panic to fail the call")
+	}
+	check(ref.ID, 0)
+	wait, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+	_, err = auth.Begin(wait, "sleep")
+	deadlineErr := wait.Err()
+	cancel()
+	if err == nil || !errors.Is(deadlineErr, context.DeadlineExceeded) {
+		t.Fatalf("sleep was not interrupted by deadline: %v", err)
+	}
+	check(ref.ID, 0)
 	if err := auth.Apply(ctx, "latest"); err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,8 @@ type Ref struct {
 	// PageURL 与 ShareText 是展示用链接，Track 的同名字段优先。
 	PageURL   string `json:"page_url,omitempty"`
 	ShareText string `json:"share_text,omitempty"`
+	// ResolveData 在同一请求内传递归一化时已取得的元数据，不参与缓存键。
+	ResolveData string `json:"resolve_data,omitempty"`
 }
 
 // DownloadPolicy 是宿主下载 Track.AudioURL 时采用的策略，零值使用下载器默认行为。

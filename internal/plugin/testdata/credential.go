@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
@@ -33,6 +34,11 @@ func (s *session) Status(*pluginsdk.Context) (pluginsdk.AuthStatus, error) {
 
 func (s *session) Begin(c *pluginsdk.Context, mode string) (*pluginsdk.AuthChallenge, error) {
 	switch mode {
+	case "panic":
+		s.credential = "corrupt"
+		panic("panic during login")
+	case "sleep":
+		time.Sleep(time.Hour)
 	case "hold":
 		c.Log("info", "hold")
 	case "reject":

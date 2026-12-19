@@ -46,12 +46,14 @@ type instanceState struct {
 
 	// pending 暂存一次因缓冲区不足未能写回的响应，等待插件扩容后用 host.take 取走。
 	// 每个实例同一时刻只有一个在途 host.call，无需加锁。
-	pending []byte
+	pending  []byte
+	callDone <-chan struct{}
 }
 
 // endCall 释放一次插件调用期间占用的宿主资源。
 func (s *instanceState) endCall() {
 	s.pending = nil
+	s.callDone = nil
 	s.closeMedia()
 	for id := range s.streams {
 		s.closeStream(id)
@@ -253,11 +255,7 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 }
 
 func okResponse(data any) ([]byte, error) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(response{OK: true, Data: raw})
+	return json.Marshal(response{OK: true, Data: data})
 }
 
 func (s *instanceState) logf(level, message string) {

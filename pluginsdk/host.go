@@ -23,7 +23,7 @@ func callHost(name string, req any, blob []byte, out any) error {
 	if err != nil {
 		return err
 	}
-	var resp response
+	resp := response{Data: out}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return err
 	}
@@ -32,9 +32,6 @@ func callHost(name string, req any, blob []byte, out any) error {
 			return errors.New("pluginsdk: host call " + name + " failed")
 		}
 		return resp.Error
-	}
-	if out != nil && len(resp.Data) != 0 {
-		return json.Unmarshal(resp.Data, out)
 	}
 	return nil
 }

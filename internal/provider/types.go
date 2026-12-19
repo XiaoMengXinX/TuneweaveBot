@@ -19,6 +19,8 @@ type Ref struct {
 	// Track 自身的同名字段优先。
 	PageURL   string `json:"page_url,omitempty"`
 	ShareText string `json:"share_text,omitempty"`
+	// ResolveData 在同一请求内传递归一化时已取得的元数据，不参与缓存键。
+	ResolveData string `json:"resolve_data,omitempty"`
 }
 
 // Key 返回用于日志/回调的稳定标识。

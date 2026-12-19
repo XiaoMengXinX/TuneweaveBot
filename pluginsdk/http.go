@@ -20,12 +20,21 @@ func NewHTTPClient() *http.Client {
 type hostTransport struct{}
 
 func (hostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 	var body []byte
 	if req.Body != nil {
 		var err error
 		body, err = io.ReadAll(req.Body)
 		_ = req.Body.Close()
 		if err != nil {
+			return nil, err
+		}
+		if err := req.Context().Err(); err != nil {
 			return nil, err
 		}
 	}

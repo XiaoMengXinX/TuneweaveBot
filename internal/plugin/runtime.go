@@ -203,17 +203,14 @@ func sweepStale(dir string, olderThan time.Duration) {
 
 // call 执行一次插件动作，blob 是随请求传给插件的原始字节（如识曲音频）。
 func (i *instance) call(ctx context.Context, action string, payload any, blob []byte, out any) error {
-	payloadRaw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	input, err := json.Marshal(envelope{ABI: ABI, Action: action, Payload: payloadRaw})
+	input, err := json.Marshal(envelope{ABI: ABI, Action: action, Payload: payload})
 	if err != nil {
 		return err
 	}
 	alloc := i.module.ExportedFunction("alloc")
 	dealloc := i.module.ExportedFunction("dealloc")
 	handle := i.module.ExportedFunction("handle")
+	i.state.callDone = ctx.Done()
 	defer i.state.endCall()
 
 	// write 把数据复制进插件内存，返回的指针在调用结束时释放
@@ -261,8 +258,11 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 		}
 	}
 
-	var resp response
+	resp := response{Data: out}
 	if err := json.Unmarshal(raw, &resp); err != nil {
+		if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+			return &pluginError{Code: "invalid_response", Message: err.Error()}
+		}
 		return fmt.Errorf("解析插件响应失败: %w", err)
 	}
 	if !resp.OK {
@@ -270,12 +270,6 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 			return &pluginError{Code: "internal", Message: "插件未返回错误详情"}
 		}
 		return resp.Error
-	}
-	if out != nil && len(resp.Data) != 0 {
-		if err := json.Unmarshal(resp.Data, out); err != nil {
-			// schema 不匹配是数据错误而非实例崩溃，包成 pluginError 让上层保留实例
-			return &pluginError{Code: "invalid_response", Message: err.Error()}
-		}
 	}
 	return nil
 }
@@ -480,12 +474,20 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		WithEnv("GOMEMLIMIT", fmt.Sprintf("%dMiB", p.memoryMB*3/4)).
 		WithSysWalltime().
 		WithSysNanotime().
+		// WASI 定时器默认空转。等待时也要响应本次调用的取消和超时。
+		WithNanosleep(func(ns int64) {
+			select {
+			case <-time.After(time.Duration(ns)):
+			case <-state.callDone:
+			}
+		}).
 		WithRandSource(rand.Reader)
 	fsCfg := wazero.NewFSConfig().WithDirMount(r.cfg.ScratchDir, ScratchMount)
 	if r.cfg.FSDir != "" {
 		fsCfg = fsCfg.WithReadOnlyDirMount(r.cfg.FSDir, "/")
 	}
 	modCfg = modCfg.WithFSConfig(fsCfg)
+	state.callDone = ctx.Done()
 	module, err := p.engine.InstantiateModule(withMemoryAllocator(ctx), p.compiled, modCfg)
 	if err != nil {
 		r.states.Delete(name)
@@ -570,8 +572,8 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 	switch {
 	case heavy:
 		r.discard(context.Background(), inst)
-	case err != nil && !businessError:
-		// 超时或 trap 后把空位交回池，重建使用下一次调用的时间预算。
+	case err != nil && (!businessError || pe.Code == "panic" || pe.Code == "internal" && !p.manifest.PanicCode):
+		// 超时、panic 或 trap 后把空位交回池，重建使用下一次调用的时间预算。
 		r.discard(context.Background(), inst)
 		p.pool <- nil
 	default:

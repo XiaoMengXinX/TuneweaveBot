@@ -133,9 +133,9 @@ type request struct {
 }
 
 type response struct {
-	OK    bool            `json:"ok"`
-	Data  json.RawMessage `json:"data,omitempty"`
-	Error *Error          `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+	Data  any    `json:"data,omitempty"`
+	Error *Error `json:"error,omitempty"`
 }
 
 func init() { hostlink.Handle = handle }
@@ -145,7 +145,7 @@ func handle(input, blob []byte) (out []byte) {
 	// 插件 panic 时也把错误返回给宿主
 	defer func() {
 		if r := recover(); r != nil {
-			out = failure(CodeInternal, fmt.Sprint(r))
+			out = failure("panic", fmt.Sprint(r))
 		}
 	}()
 
@@ -166,11 +166,10 @@ func handle(input, blob []byte) (out []byte) {
 		}
 		return failure(CodeInternal, err.Error())
 	}
-	raw, err := json.Marshal(data)
+	out, err = json.Marshal(response{OK: true, Data: data})
 	if err != nil {
 		return failure(CodeInternal, err.Error())
 	}
-	out, _ = json.Marshal(response{OK: true, Data: raw})
 	return out
 }
 
@@ -289,5 +288,6 @@ func (p *Plugin) manifest() any {
 		Manifest
 		ABI          int      `json:"abi"`
 		Capabilities []string `json:"capabilities"`
-	}{p.Manifest, ABI, capabilities}
+		PanicCode    bool     `json:"panic_code"`
+	}{p.Manifest, ABI, capabilities, true}
 }

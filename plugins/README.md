@@ -283,7 +283,9 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 ### Track / Ref
 
 `pluginsdk.Ref`、`Track`、`TrackSummary` 的字段与宿主 `internal/provider/types.go` 一致。`ref.page_url` / `ref.share_text` 在没有额外 RPC 时提供展示链接，`track` 中的
-同名字段优先。`track.bit_rate` 单位为 bps。
+同名字段优先。`track.bit_rate` 单位为 bps。`Track.Size` 填音源的准确字节数，未知时留零。云端Bot API模式会在下载前检查大小，并在写完标签后复核。
+
+`Canonicalize` 查询详情后，可将后续解析需要的少量元数据放入 `Ref.ResolveData`（JSON字段 `resolve_data`，类型为字符串）。宿主在同一次请求中把它传给 `Metadata` 或 `Resolve`，缓存键仍为平台和规范歌曲ID。插件应校验对应的歌曲ID，字段缺失时按需查询。不要在其中存放凭据，也不要把临时数据带入返回的 `Track` 或 `TrackSummary`。
 
 `Track.TagFormat` 可选 `TagFormatNetease163Key`、`TagFormatID3` 或空（不写标签）。`id3` 是通用格式，
 宿主按文件类型写成 ID3（mp3）、Vorbis comment（flac）或 iTunes ilst（m4a/mp4），封面由宿主
@@ -412,7 +414,7 @@ func TestResolve(t *testing.T) {
 2. **match 要轻**：`Match` 每条消息都调用，别做重网络请求。
 3. **错误要分类**：用 `pluginsdk.Fail` 返回恰当的错误码，宿主据此给用户文案；其他 error
    一律按 `internal` 处理。
-4. **panic 安全**：插件 panic 被 SDK 转成 `internal`；超时/trap/OOM 时实例被重建。
+4. **panic 安全**：SDK在manifest中声明 `panic_code: true`，捕获panic后返回专用错误码 `panic`。宿主丢弃该实例，下次取用时重建。旧版插件未声明此字段时，宿主也会丢弃返回 `internal` 的实例。
 
 ---
 

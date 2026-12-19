@@ -27,7 +27,10 @@ var pinned = map[uint32][]byte{}
 
 //go:wasmexport alloc
 func alloc(size uint32) uint32 {
-	b := make([]byte, max(size, 1))
+	return pin(make([]byte, max(size, 1)))
+}
+
+func pin(b []byte) uint32 {
 	ptr := uint32(uintptr(unsafe.Pointer(&b[0])))
 	pinned[ptr] = b
 	return ptr
@@ -43,8 +46,7 @@ func dealloc(ptr uint32) {
 //go:wasmexport handle
 func handleExport(reqPtr, reqLen, blobPtr, blobLen uint32) uint64 {
 	out := handle(pinned[reqPtr][:reqLen], pinned[blobPtr][:blobLen])
-	outPtr := alloc(uint32(len(out)))
-	copy(pinned[outPtr], out)
+	outPtr := pin(out)
 	return uint64(outPtr) | uint64(len(out))<<32
 }
 

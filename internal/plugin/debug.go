@@ -20,7 +20,7 @@ func Call(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *logrus.L
 		return nil, err
 	}
 	defer p.Close(ctx)
-	var out json.RawMessage
+	out := json.RawMessage("null")
 	err = p.call(ctx, action, payload, blob, &out)
 	return out, err
 }

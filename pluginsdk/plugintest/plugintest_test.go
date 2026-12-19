@@ -1,6 +1,7 @@
 package plugintest_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -163,5 +164,46 @@ func TestCanonicalizeDefaultsToIdentity(t *testing.T) {
 	}
 	if out.Ref.ID != "7" || out.Ref.Sub != "x" {
 		t.Errorf("ref = %+v", out.Ref)
+	}
+}
+
+func TestCanceledHTTP(t *testing.T) {
+	host := plugintest.New(t)
+	host.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("request dispatched after cancellation")
+		return nil, nil
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.org/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := pluginsdk.NewHTTPClient().Do(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+type cancelBody struct{ cancel context.CancelFunc }
+
+func (b cancelBody) Read([]byte) (int, error) {
+	b.cancel()
+	return 0, io.EOF
+}
+
+func TestCancelWhileReadingHTTPBody(t *testing.T) {
+	host := plugintest.New(t)
+	host.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("request dispatched after cancellation")
+		return nil, nil
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.org/", cancelBody{cancel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsdk.NewHTTPClient().Do(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
 	}
 }

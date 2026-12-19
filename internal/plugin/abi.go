@@ -1,22 +1,21 @@
 package plugin
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
 type envelope struct {
-	ABI     int             `json:"abi"`
-	Action  string          `json:"action"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	ABI     int    `json:"abi"`
+	Action  string `json:"action"`
+	Payload any    `json:"payload,omitempty"`
 }
 
 type response struct {
-	OK    bool            `json:"ok"`
-	Data  json.RawMessage `json:"data,omitempty"`
-	Error *pluginError    `json:"error,omitempty"`
+	OK    bool         `json:"ok"`
+	Data  any          `json:"data,omitempty"`
+	Error *pluginError `json:"error,omitempty"`
 }
 
 type pluginError struct {

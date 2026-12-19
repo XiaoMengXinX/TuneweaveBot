@@ -20,6 +20,7 @@ type Manifest struct {
 	BuildTime        string        `json:"build_time,omitempty"`  // 构建时间（RFC 3339）
 	UpdateURL        string        `json:"update_url,omitempty"`  // 最新 wasm 的下载地址
 	VersionURL       string        `json:"version_url,omitempty"` // 最新版本信息 version.json 的地址
+	PanicCode        bool          `json:"panic_code,omitempty"`  // 旧版SDK用 internal 同时表示普通错误和 panic
 	ABI              int           `json:"abi"`
 	Code             string        `json:"code"`
 	Capabilities     []string      `json:"capabilities"`
