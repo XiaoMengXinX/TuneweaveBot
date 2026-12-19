@@ -11,19 +11,9 @@
 
 ## 本地构建
 
-使用Go 1.26+和Node.js 22.12+。从主仓库执行 `bash build.sh` 构建宿主、面板和网易云音乐插件。配置和启动方式见[项目README](README.md)。
+使用Go 1.26+和Node.js 22.12+。从主仓库执行 `bash build.sh` 构建宿主、面板和内置插件。配置和启动方式见[项目README](README.md)。
 
-独立插件与主仓库放在同一级时，可以从主仓库执行以下命令。示例以 `dist/plugins` 为加载目录。
-
-```sh
-mkdir -p dist/plugins
-(cd ../TuneweaveBot-QQMusic && sh build.sh) &&
-  cp ../TuneweaveBot-QQMusic/dist/qqmusic.wasm.gz dist/plugins/
-(cd ../TuneweaveBot-Spotify && bash build-plugins.sh) &&
-  cp ../TuneweaveBot-Spotify/dist/plugins/spotify.wasm.gz dist/plugins/
-(cd ../TuneweaveBot-YouTubeMusic && sh build.sh) &&
-  cp ../TuneweaveBot-YouTubeMusic/dist/youtubemusic.wasm.gz dist/plugins/
-```
+独立插件与主仓库放在同一级时，在插件目录按插件仓库的README构建，并将生成的 `.wasm` 或 `.wasm.gz` 复制到宿主插件目录（例如 `dist/plugins`）。配置中的 `[plugins] dir` 指向该目录。更换外部插件后重载插件，更新宿主或嵌入的面板后重启进程。
 
 修改面板后，在已有依赖的环境执行 `(cd web && npm run build)`，再执行 `SKIP_WEB=1 SKIP_PLUGINS=1 bash build.sh` 重新嵌入资源。只修改插件时，替换对应的WASM并重载即可。
 
@@ -34,13 +24,9 @@ mkdir -p dist/plugins
 ```sh
 go test ./internal/bot -run 'Login|Fallback'
 (cd pluginsdk && go test ./...)
-(cd ../TuneweaveBot-QQMusic && go test ./...)
-(cd ../TuneweaveBot-YouTubeMusic && go test ./...)
-TUNEWEAVE_TEST_YTM_WASM="$PWD/dist/plugins/youtubemusic.wasm.gz" \
-  go test -race ./internal/plugin -run '^TestYouTube'
 ```
 
-最后一条加载YouTube Music 1.3.0及以上版本的真实WASM，用模拟HTTP响应验证cookies.txt导入、Cookie请求头和登录状态。未设置环境变量时，`TestYouTubeCookieWASM`会跳过。修改SDK后先重新构建插件，确保测到新协议。签名和 `n` 参数求解的离线测试在插件目录运行，使用虚构播放器脚本验证裁剪、求解和KV缓存。
+内置插件和独立插件的单元测试在各自模块目录执行 `go test ./...`。真实WASM和插件集成验证按对应插件仓库的README执行。修改SDK后先重新构建插件，确保测到新协议。
 
 ## 性能与并发检查
 
@@ -54,6 +40,4 @@ go test ./internal/plugin ./internal/tagging ./internal/store -run '^$' \
 
 ## 联调时如何判断结果
 
-检查YouTube Music时，分开验证 `auth.status`、`provider.metadata` 和 `provider.resolve`。队列能返回歌名和艺人时，播放器仍可能要求登录。只有音乐站请求可以携带会话凭据。检查公开播放器、播放页、播放器版本脚本和求解脚本时，确认请求未携带Cookie、Authorization或X-Origin，且公开播放器返回的videoId与原请求一致。日志中避免输出Cookie、认证头和临时音频URL。验证完整播放链时，分别记录 `provider.resolve` 得到歌曲和格式、宿主下载器落盘大小与媒体类型、Telegram实际接收文件三步；插件KV缓存只保存按播放器版本裁剪的公开求解代码。
-
-测试Spotify切换音源时，先确认Spotify处于未登录状态，并选择缓存未命中的歌曲。匹配结果按歌名、完整艺人列表和时长核对。再单独验证 `Resolve` 是否提供音频，以及Telegram是否实际接收文件。云端Bot API上传上限为50 MiB，按打标和写入封面后的大小判断。
+插件联调和真实WASM检查按对应插件仓库的README执行。日志中避免输出Cookie、认证头和临时音频URL。验证完整播放链时，分别确认插件解析得到歌曲与格式、宿主下载器落盘大小与媒体类型、Telegram实际接收文件。云端Bot API上传上限为50 MiB，按写入标签和封面后的大小判断。
