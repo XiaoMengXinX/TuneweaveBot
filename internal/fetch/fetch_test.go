@@ -142,6 +142,48 @@ func TestDownloadMusicAllFail(t *testing.T) {
 	}
 }
 
+func TestDownloadMusicFallsBackToRangeWhenHeadIsForbidden(t *testing.T) {
+	const data = "range-fallback-music"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(data)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte(data[:1]))
+			return
+		}
+		rangeHeader := r.Header.Get("Range")
+		if rangeHeader == "" {
+			t.Error("download should retain Range after HEAD fallback")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(data[start : end+1]))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dl := New(dir, 10*time.Second, 0, true)
+	if err := dl.DownloadMusic(t.Context(), Request{URL: srv.URL + "/song", FileName: "song"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "song"))
+	if err != nil || string(got) != data {
+		t.Fatalf("downloaded content = %q, err = %v", got, err)
+	}
+}
+
 func TestDownloadMusicContextCancel(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

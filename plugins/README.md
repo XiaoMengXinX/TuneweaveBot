@@ -372,6 +372,7 @@ HTTP 约定：
 - 只允许 `http_allowed_hosts` 列出的 host
 - 宿主不跟随重定向，3xx 原样交回，由插件的 `http.Client` 按标准库规则跟随，每一跳都受上述限制
 - 4xx/5xx 作为正常响应返回，只有传输错误才是 error
+- `resp.Header` 保留多值响应头，`Set-Cookie` 等重复头可通过 `resp.Header.Values(name)` 逐条读取。插件应自行按域名、路径、过期时间和字段白名单校验后再合并
 - 请求的 `context` 截止时间会作为超时传给宿主
 - 单个响应体有大小上限（`[plugins] http_max_bytes`，默认 16MB），读到超过上限时报错
 - 代理由宿主应用：`[plugins.<name>] proxy` 只作用于该插件的这些请求，未设置时用

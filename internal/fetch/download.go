@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -46,15 +47,53 @@ func (t *downloadTask) probe(ctx context.Context) fileInfo {
 	req.Method = http.MethodHead
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return fileInfo{}
+		return t.probeRange(ctx)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+			return t.probeRange(ctx)
+		}
 		return fileInfo{}
 	}
 	validator := responseValidator(resp)
 	return fileInfo{
 		size: max(resp.ContentLength, 0), multi: resp.ContentLength >= partCount && (t.forceMulti || strings.EqualFold(resp.Header.Get("Accept-Ranges"), "bytes")), validator: validator}
+}
+
+// probeRange handles CDNs that reject HEAD while accepting byte-range GETs.
+// YouTube's media CDN commonly has this behavior for short-lived playback URLs.
+func (t *downloadTask) probeRange(ctx context.Context) fileInfo {
+	req := t.get.Clone(ctx)
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return fileInfo{}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return fileInfo{}
+	}
+	size := max(resp.ContentLength, 0)
+	if resp.StatusCode == http.StatusPartialContent {
+		if total, ok := rangeTotal(resp.Header.Get("Content-Range")); ok {
+			size = total
+		}
+	}
+	return fileInfo{
+		size:      size,
+		multi:     resp.StatusCode == http.StatusPartialContent && size >= partCount,
+		validator: responseValidator(resp),
+	}
+}
+
+func rangeTotal(value string) (int64, bool) {
+	_, total, ok := strings.Cut(value, "/")
+	if !ok || total == "" || total == "*" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(total, 10, 64)
+	return n, err == nil && n >= 0
 }
 
 func responseValidator(resp *http.Response) string {

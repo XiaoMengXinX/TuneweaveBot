@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"gorm.io/gorm/logger"
@@ -133,5 +134,38 @@ func TestPluginKVCompareAndSwap(t *testing.T) {
 	}
 	if got, _, err := st.PluginKVGet("test", "token"); err != nil || string(got) != "second" {
 		t.Fatalf("value=%s, err=%v", got, err)
+	}
+}
+
+func TestPluginKVCompareAndSwapConcurrentCreate(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "kv-concurrent.db"))
+	const workers = 8
+	results := make(chan bool, workers)
+	var group sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		group.Add(1)
+		go func(i int) {
+			defer group.Done()
+			ok, err := st.PluginKVCompareAndSwap("test", "concurrent", nil, []byte{byte('0' + i)})
+			if err != nil {
+				t.Errorf("worker %d: %v", i, err)
+			}
+			results <- ok
+		}(i)
+	}
+	group.Wait()
+	close(results)
+
+	successes := 0
+	for ok := range results {
+		if ok {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("successful creates = %d, want 1", successes)
+	}
+	if value, found, err := st.PluginKVGet("test", "concurrent"); err != nil || !found || len(value) != 1 {
+		t.Fatalf("concurrent value = %q, found=%v, err=%v", value, found, err)
 	}
 }
