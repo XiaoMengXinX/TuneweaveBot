@@ -12,7 +12,7 @@
 </p>
 
 宿主负责 Telegram 交互、缓存、下载上传与打标；链接解析、搜索、歌词、识曲、登录等平台能力全部由
-沙箱化的 WASM 插件提供。内置网易云音乐插件，接入其他平台无需改动宿主。
+沙箱化的 WASM 插件提供。本仓库内置网易云音乐插件。QQ音乐、Spotify和YouTube Music由独立插件提供。
 
 ## ✨ 特性
 
@@ -60,6 +60,8 @@ bash build.sh                            # 主程序 ./TuneweaveBot，插件 dis
 GOOS=windows GOARCH=amd64 bash build.sh  # 交叉编译
 SKIP_WEB=1 bash build.sh                 # 跳过前端构建，沿用 internal/webapp/dist 的现有内容
 ```
+
+QQ音乐插件在同级仓库 `TuneweaveBot-QQMusic` 中构建。执行 `(cd ../TuneweaveBot-QQMusic && sh build.sh)`，将该仓库的 `dist/qqmusic.wasm.gz` 复制到宿主插件目录。
 
 把 `dist/plugins/` 中的插件放进 `[plugins] dir`（默认 `./plugins`），或把 `dir` 指向
 `dist/plugins`。没有已启用的插件或缺少默认 provider 时 bot 拒绝启动。
@@ -213,6 +215,8 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 | `/help` | 列出全部命令、插件命令与可用来源 |
 | `/status` · `/about` | 缓存与插件状态 · 版本与已装插件 |
 | `/netease` · `/program` | 网易云插件声明的命令，按 ID 或关键词点歌 · 按节目 ID 点歌 |
+| `/qqmusic` | 安装QQ音乐插件后按单曲链接、MID、数字ID或关键词点歌，短代码为 `qq` |
+| `/spotify`、`/ytmusic` | 安装对应独立插件后使用，短代码分别为 `sp`、`ytm` |
 
 `provider` 可写插件名或短 code（如 `netease` / `ne`），省略时用默认 provider。inline 模式输入 `help` 查看用法。
 
@@ -229,8 +233,13 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 ## 📖 说明
 
-**登录**：bot 启动不依赖登录状态。某个 provider 凭据缺失或失效时暂停其新歌下载（已缓存歌曲照常
-发送），每 2 小时提醒管理员；`/login` 成功后凭据写回配置并自动恢复。
+**登录**由管理员在私聊或面板操作。网易云音乐和Spotify需要登录才能下载新歌，凭据失效后每2小时提醒一次，已缓存歌曲仍可发送。QQ音乐和YouTube Music支持访客访问，实际可播放范围由平台决定。
+
+**QQ音乐**支持 `/login qq` 扫码和 `/login qq token` 提交Cookie。扫码请在2分钟内用手机QQ确认。默认音质为 `high`，按可用权限逐档降低。启用 `auto_renew` 后，插件在定时检查时尝试用完整的QQ授权信息续期，续期结果保存在插件KV。请保护配置文件与数据库。
+
+**Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配成功后按YouTube Music来源上传和缓存，平台限流时直接提示稍后重试。
+
+**上传大小**按写入标签和封面后的文件计算。云端Bot API单次上传上限为50 MiB，已有的Telegram文件可通过 `file_id` 重发。自建Bot API启用 `--local` 并配置 `[bot] local_mode = true` 后使用本地模式。
 
 **插件更新**：发布版插件按 `[plugins] update_cron`（默认每天 4:00）检查更新，远端版本号更大或
 版本相同但构建更新时，向管理员发送「立即更新」按钮（24 小时内有效，仅可用一次）。更新前校验
@@ -252,7 +261,7 @@ Bot API 10.0 的 `guest_message` 与 `answerGuestQuery`。
 
 - `pluginsdk/`：插件 SDK，`pluginsdk/plugintest` 用原生 `go test` 测试插件
 - `./TuneweaveBot plugin-call <wasm> <action> [payload]`：不启动 bot，直接调用插件的一个 action
-- `plugins/netease/`：官方网易云插件（provider、识曲、登录）
+- `plugins/netease/`：网易云插件（provider、识曲、登录）
 - `plugins/example/`：最小示例
 
 接口、ABI 与开发步骤见 [`plugins/README.md`](plugins/README.md)。

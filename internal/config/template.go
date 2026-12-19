@@ -24,7 +24,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	fmt.Fprintf(&b, "upload_timeout = %s                 # 上传及其他 Telegram API 请求的总超时，须为正时长\n", tomlDuration(d.Bot.UploadTimeout))
 	b.WriteString("admin = []                              # 管理员用户 ID，可用 /rmcache /reload /checkupdate\n")
 	b.WriteString("cache_chat = 0                          # 缓存群 ID，Guest Mode 点歌时先把未缓存的歌曲上传到这里；0 为关闭，可用 /setcachechat 设置\n")
-	b.WriteString("debug = false                           # 在终端输出 SDK 调试日志，[log] level 为 debug 时同时写入日志文件\n\n")
+	b.WriteString("debug = false                           # 在 [log] level 为 debug 时记录 Telegram Bot API 方法名\n\n")
 
 	b.WriteString("[webapp]\n")
 	b.WriteString("url = \"\"                                # 面板（Mini App）的公网 HTTPS 地址，填写后启用并自动注册到 bot 的 Menu Button；留空不启动\n")
