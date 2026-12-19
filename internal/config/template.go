@@ -32,7 +32,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 
 	b.WriteString("[plugins]\n")
 	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
-	b.WriteString("default = \"\"                             # 默认 provider，/music、/search、/login 未指定时使用\n")
+	b.WriteString("default = \"\"                             # 默认 provider，/music、/search 未指定时使用\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
 	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)
@@ -49,6 +49,10 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 		}
 		fmt.Fprintf(&b, "[plugins.%s]\n", s.Name)
 		b.WriteString("enabled = true # 是否加载该插件\n")
+		if s.HasAuth {
+			b.WriteString("auth_check = true # 启动时和每30分钟检查登录状态\n")
+			b.WriteString("auth_notify = true # 未登录时提醒管理员\n")
+		}
 		b.WriteString("proxy = \"\" # 该插件接口请求单独使用的代理（http/https/socks5/socks5h），留空沿用 [plugins] proxy\n")
 		for _, f := range s.Fields {
 			writeField(&b, f)

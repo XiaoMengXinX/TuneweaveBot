@@ -112,10 +112,12 @@ type PluginsConfig struct {
 
 // PluginSettings 是 [plugins.<name>] 中由宿主解释、不传给插件的键。
 type PluginSettings struct {
-	Disabled  bool     // enabled = false
-	Instances int      // 覆盖 [plugins] instances，0 表示未设置
-	MemoryMB  int      // 覆盖 [plugins] memory_mb，0 表示未设置
-	Proxy     *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
+	Disabled       bool     // enabled = false
+	SkipAuthCheck  bool     // auth_check = false
+	MuteAuthNotify bool     // auth_notify = false
+	Instances      int      // 覆盖 [plugins] instances，0 表示未设置
+	MemoryMB       int      // 覆盖 [plugins] memory_mb，0 表示未设置
+	Proxy          *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
 }
 
 // pluginsHostKeys 是 [plugins] 段中宿主自身的字段名；其余子表都视为插件配置段。
@@ -172,6 +174,7 @@ func Default() *Config {
 			Listen: "127.0.0.1:8080",
 		},
 		Plugins: PluginsConfig{
+			Settings:     make(map[string]PluginSettings),
 			Dir:          "./plugins",
 			Instances:    2,
 			CallTimeout:  Duration(30 * time.Second),
@@ -275,12 +278,16 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 	out := make(map[string]PluginSettings, len(sections))
 	for name, section := range sections {
 		var settings PluginSettings
-		if raw, ok := section["enabled"]; ok {
-			enabled, ok := raw.(bool)
-			if !ok {
-				return nil, fmt.Errorf("配置项 [plugins.%s] enabled 必须为 true 或 false", name)
+		for key, disabled := range map[string]*bool{
+			"enabled": &settings.Disabled, "auth_check": &settings.SkipAuthCheck, "auth_notify": &settings.MuteAuthNotify,
+		} {
+			if raw, ok := section[key]; ok {
+				enabled, ok := raw.(bool)
+				if !ok {
+					return nil, fmt.Errorf("配置项 [plugins.%s] %s 必须为 true 或 false", name, key)
+				}
+				*disabled = !enabled
 			}
-			settings.Disabled = !enabled
 		}
 		if raw, ok := section["instances"]; ok {
 			n, ok := raw.(int64)

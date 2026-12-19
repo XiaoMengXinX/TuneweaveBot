@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -192,10 +193,10 @@ func TestSetPluginEnabled(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[plugins.netease]\nenabled = true # 是否加载该插件\nlevel = \"hires\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPluginEnabled(path, "netease", false); err != nil {
+	if err := SetPluginBool(path, "netease", "enabled", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPluginEnabled(path, "spotify", false); err != nil {
+	if err := SetPluginBool(path, "spotify", "enabled", false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -226,5 +227,31 @@ func TestUpdatePluginValueQuoted(t *testing.T) {
 	want := "[plugins.demo]\ntoken = \"{\\\"a\\\": \\\"c\\\"}\"\nlevel = 1\n\n# 下一段\n[download]\n"
 	if string(got) != want {
 		t.Errorf("config = %q, want %q", got, want)
+	}
+}
+
+func TestQuotedPluginSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, input := range []string{"[plugins.\"demo\"]\n'auth_check' = true # keep\n", "plugins.demo.auth_check = true # keep\n"} {
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetPluginBool(path, "demo", "auth_check", false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != strings.Replace(input, "true", "false", 1) {
+			t.Fatalf("%s %v", got, err)
+		}
+	}
+	const invalid = "[plugins.demo]\nenabled = true\nenabled = true\n"
+	if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPluginBool(path, "demo", "enabled", false); err == nil {
+		t.Fatal("overwrote invalid config")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != invalid {
+		t.Fatal("original config changed")
 	}
 }

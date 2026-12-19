@@ -17,7 +17,7 @@ listen = "127.0.0.1:8080" # 面板 HTTP 服务的监听地址，由 cloudflared 
 
 [plugins]
 dir = "./plugins"                # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins
-default = "netease"              # 默认 provider，/music、/search、/login 未指定时使用
+default = "netease"              # 默认 provider，/music、/search 未指定时使用
 instances = 2                    # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖
 call_timeout = "30s"             # 单次插件调用超时
 memory_mb = 128                  # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖
@@ -30,11 +30,13 @@ fs_dir = ""                      # 只读挂进沙箱的宿主目录；插件按
 update_cron = "0 4 * * *"        # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭；也可用 /checkupdate 手动检查
 
 # 每个插件一个独立配置段 [plugins.<插件名>]（插件名是文件名去掉 .wasm / .wasm.gz）。
-# enabled、instances、memory_mb、proxy 由宿主解释，其余键原样传给该插件。
+# enabled、auth_check、auth_notify、instances、memory_mb、proxy 由宿主解释，其余键原样传给该插件。
 [plugins.netease]
 enabled = true                   # 是否加载该插件；也可在面板的插件页切换
+auth_check = true                # 启动时和每30分钟检查登录状态
+auth_notify = true               # 确认未登录时通知管理员，之后每2小时提醒一次
 proxy = ""                       # 该插件接口请求（含扫码登录、识曲）单独使用的代理，格式同上，留空沿用 [plugins] proxy
-music_u = "你的 MUSIC_U cookie" # 可留空：留空或失效时用管理员命令 /login 扫码或 /login netease token 提交 cookie 登录
+music_u = ""                     # 优先复用插件KV中的凭据；未登录可匿名使用或发送 /login 登录
 level = "hires"                  # 优先音质: standard/higher/lossless/hires/jyeffect(高清环绕声)/sky(沉浸环绕声)/jymaster(超清母带)，账号无权限时自动降级
 
 [database]

@@ -35,7 +35,7 @@ func TestMissingFields(t *testing.T) {
 }
 
 func TestCompleteConfigExistingSection(t *testing.T) {
-	src := "[plugins.demo]\ntoken = \"abc\"\n\n[log]\nlevel = \"info\"\n"
+	src := "[plugins.'demo']\ntoken = \"abc\"\n\n[log]\nlevel = \"info\"\n"
 	path := writeTemp(t, src)
 
 	cfg := Default()

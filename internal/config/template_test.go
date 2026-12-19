@@ -16,6 +16,7 @@ func TestGenerateTemplate(t *testing.T) {
 	schemas := []plugin.PluginConfigSchema{{
 		Name:        "demo",
 		DisplayName: "示例",
+		HasAuth:     true,
 		Fields: []plugin.ConfigField{
 			{Key: "token", Type: "string", Default: "", Secret: true, Comment: "访问凭据"},
 			{Key: "region", Type: "string", Default: "cn", Comment: "区域"},
@@ -50,8 +51,8 @@ func TestGenerateTemplate(t *testing.T) {
 	if err := dec.Decode(cfg); err != nil {
 		t.Fatalf("宿主段严格解析失败: %v", err)
 	}
-	if _, ok := sections["demo"]; !ok {
-		t.Error("插件段 demo 未被解析")
+	if sections["demo"]["auth_check"] != true || sections["demo"]["auth_notify"] != true {
+		t.Error("登录检测和提醒默认开启")
 	}
 }
 

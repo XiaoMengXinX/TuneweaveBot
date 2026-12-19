@@ -44,19 +44,18 @@ func CompleteConfig(path string, missing []plugin.PluginConfigSchema) error {
 	for _, s := range missing {
 		lines = insertFields(lines, s)
 	}
-	return atomicWrite(path, []byte(strings.Join(lines, "\n")))
+	updated := []byte(strings.Join(lines, "\n"))
+	if _, _, err := extractPluginSections(updated); err != nil {
+		return err
+	}
+	return atomicWrite(path, updated)
 }
 
 // insertFields 把一个插件缺失的配置项插入到对应 [plugins.<name>] 段尾，段不存在时新建。
 func insertFields(lines []string, s plugin.PluginConfigSchema) []string {
 	header := fmt.Sprintf("[plugins.%s]", s.Name)
-	start := -1
-	for i, line := range lines {
-		if m := sectionLine.FindStringSubmatch(line); m != nil && m[1] == "plugins."+s.Name {
-			start = i
-			break
-		}
-	}
+	insert, _, _ := pluginPosition([]byte(strings.Join(lines, "\n")), s.Name, "")
+	start := insert - 1
 
 	var rendered []string
 	for _, f := range s.Fields {
