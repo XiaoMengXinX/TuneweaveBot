@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mattn/go-isatty"
 	"github.com/sirupsen/logrus"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
@@ -27,7 +28,7 @@ func completeMissingConfig(cfg *config.Config, cfgPath string, schemas []plugin.
 	}
 	log.Infof("检测到配置缺失 %d 项: %s", len(fields), strings.Join(fields, ", "))
 
-	if stdinIsTerminal() {
+	if isatty.IsTerminal(os.Stdin.Fd()) {
 		if !promptYes("是否将缺失项写入 " + cfgPath + "?（会保留原有内容与注释）") {
 			log.Infoln("已跳过配置补全")
 			return
@@ -38,11 +39,6 @@ func completeMissingConfig(cfg *config.Config, cfgPath string, schemas []plugin.
 		return
 	}
 	log.Infof("已补全配置到 %s", cfgPath)
-}
-
-func stdinIsTerminal() bool {
-	info, err := os.Stdin.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func promptYes(question string) bool {
