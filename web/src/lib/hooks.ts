@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { toast } from '../components/Toast'
-import { get, post } from './api'
+import { get, post, type Me } from './api'
 import { haptic } from './telegram'
 import { t } from './i18n'
 
@@ -48,7 +48,6 @@ export function useSendSong() {
 }
 
 // ---- 重载等待 ----
-// bot 重载期间 HTTP 服务会短暂停止，这里轮询到服务恢复后再刷新全部数据
 
 let reloading = false
 const listeners = new Set<() => void>()
@@ -69,30 +68,40 @@ export function useReloading(): boolean {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-export function useAwaitReload() {
-  const client = useQueryClient()
-  return async () => {
-    if (reloading) return
-    setReloading(true)
-    // 在途任务结束后才真正重载，先等服务停下，再等它恢复
-    const deadline = Date.now() + 10 * 60 * 1000
-    let wentDown = false
+async function awaitReload(generation: string) {
+  // 在途任务结束后才真正重载，HTTP 服务可能在两次轮询之间就已恢复。
+  const deadline = Date.now() + 10 * 60 * 1000
+  while (Date.now() < deadline) {
     await sleep(1200)
-    while (Date.now() < deadline) {
-      try {
-        await get('/me')
-        if (wentDown) break
-      } catch {
-        wentDown = true
-      }
-      await sleep(1200)
-    }
-    setReloading(false)
-    if (Date.now() >= deadline) {
-      toast.error(t.common.reloadTimeout)
-      return
-    }
-    await client.invalidateQueries()
-    toast.ok(t.common.reloadDone)
+    const me = await get<Me>('/me').catch(() => null)
+    if (me && me.generation !== generation) return me
   }
+}
+
+export function useReloadMutation<T, V = void>({ mutationFn, onSuccess, shouldReload }: {
+  mutationFn: (variables: V) => Promise<T>
+  onSuccess?: (data: T) => void
+  shouldReload?: (data: T) => boolean
+}) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn,
+    // 面板打开期间也可能从其他入口重载，提交前读取当前代次。
+    onMutate: async () => (await get<Me>('/me')).generation,
+    onSuccess: async (data, _, generation) => {
+      onSuccess?.(data)
+      if (reloading || (shouldReload && !shouldReload(data))) return
+      setReloading(true)
+      const me = await awaitReload(generation)
+      setReloading(false)
+      if (!me) {
+        toast.error(t.common.reloadTimeout)
+        return
+      }
+      client.setQueryData(['me'], me)
+      await client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+      toast.ok(t.common.reloadDone)
+    },
+    onError: (error) => toast.error(error),
+  })
 }

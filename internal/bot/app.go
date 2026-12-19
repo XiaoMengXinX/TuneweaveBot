@@ -45,6 +45,7 @@ type BuildInfo struct {
 }
 
 type App struct {
+	generation    uint64
 	cfg           *config.Config
 	cfgPath       string
 	tg            *tgb.Bot
@@ -117,6 +118,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	completeMissingConfig(cfg, cfgPath, plugins.ConfigSchemas(), log)
 
 	a := &App{
+		generation:   uint64(time.Now().UnixMicro()),
 		cfg:          cfg,
 		cfgPath:      cfgPath,
 		store:        st,

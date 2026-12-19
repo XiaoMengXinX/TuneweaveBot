@@ -63,6 +63,7 @@ const days = (n: number, base: number, wobble: number): T.DayCount[] =>
     return { day, count: Math.max(0, Math.round((base + (rand() - 0.5) * wobble) * weekend * (0.75 + (i / n) * 0.5))) }
   })
 
+let generation = 1
 let cacheChat = -1001234567890
 let login: T.LoginSession | null = null
 let loginTimer = 0
@@ -120,7 +121,9 @@ export async function handle(method: string, url: string, body: unknown): Promis
 
   switch (route) {
     case 'GET /me':
-      return { id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: PROVIDERS } satisfies T.Me
+      return {
+        id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: PROVIDERS, generation: String(generation),
+      } satisfies T.Me
     case 'GET /overview':
       return {
         songs: mine.length,
@@ -289,9 +292,11 @@ export async function handle(method: string, url: string, body: unknown): Promis
       return { updates: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], checked: 1, error: '' } satisfies T.UpdateCheck
     case 'POST /admin/plugins/update':
       await wait(1200)
+      generation++
       return { results: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], reloading: true }
     case 'POST /admin/plugins/install':
       await wait(1200)
+      generation++
       return {}
     case 'GET /admin/config':
       return {
@@ -334,6 +339,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
       cacheChat = Number(data.chat_id)
       return { chat_id: cacheChat, warning: '' }
     case 'POST /admin/reload':
+      generation++
       return {}
     case 'GET /admin/logs': {
       const level = (search.get('level') ?? '').toUpperCase()
@@ -384,6 +390,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
   }
   if (/^(POST \/admin\/plugins\/[^/]+\/enabled|DELETE \/admin\/plugins\/[^/]+)$/.test(route)) {
     await wait(600)
+    generation++
     return {}
   }
   const manifest = route.match(/^GET \/admin\/plugins\/([^/]+)\/manifest$/)

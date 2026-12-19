@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,11 +39,12 @@ func (a *App) providerDTOs() []providerDTO {
 
 func (a *App) apiMe(r *http.Request, user webapp.User) (any, error) {
 	return map[string]any{
-		"id":        user.ID,
-		"name":      strings.TrimSpace(user.FirstName + " " + user.LastName),
-		"admin":     a.isAdmin(user.ID),
-		"bot":       a.me.Username,
-		"providers": a.providerDTOs(),
+		"id":         user.ID,
+		"name":       strings.TrimSpace(user.FirstName + " " + user.LastName),
+		"admin":      a.isAdmin(user.ID),
+		"bot":        a.me.Username,
+		"providers":  a.providerDTOs(),
+		"generation": strconv.FormatUint(a.generation, 10),
 	}, nil
 }
 

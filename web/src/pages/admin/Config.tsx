@@ -4,13 +4,12 @@ import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
 import { CellSkeleton, ErrorState } from '../../components/ui'
 import { get, post, type ConfigView } from '../../lib/api'
-import { useAwaitReload } from '../../lib/hooks'
+import { useReloadMutation } from '../../lib/hooks'
 import { confirmDialog, useMainButton } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
 
 export function Config() {
   const client = useQueryClient()
-  const awaitReload = useAwaitReload()
   const config = useQuery({ queryKey: ['admin', 'config'], queryFn: () => get<ConfigView>('/admin/config') })
   const current =
     config.data?.sections.find((s) => s.name === 'bot')?.items.find((i) => i.key === 'cache_chat')?.value ?? '0'
@@ -27,10 +26,8 @@ export function Config() {
     },
     onError: (error) => toast.error(error),
   })
-  const reload = useMutation({
+  const reload = useReloadMutation({
     mutationFn: () => post('/admin/reload'),
-    onSuccess: () => awaitReload(),
-    onError: (error) => toast.error(error),
   })
 
   const input = chat.trim()

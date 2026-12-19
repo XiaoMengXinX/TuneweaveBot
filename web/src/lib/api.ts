@@ -74,6 +74,7 @@ export interface Me {
   admin: boolean
   bot: string
   providers: Provider[]
+  generation: string
 }
 
 export interface Overview {

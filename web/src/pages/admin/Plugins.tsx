@@ -4,7 +4,7 @@ import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
 import { AuthBadge, CellSkeleton, ErrorState, Switch } from '../../components/ui'
 import { del, get, post, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
-import { useAwaitReload } from '../../lib/hooks'
+import { useReloadMutation } from '../../lib/hooks'
 import { back, push } from '../../lib/router'
 import { confirmDialog, haptic, useMainButton } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
@@ -13,29 +13,21 @@ const usePlugins = () => useQuery({ queryKey: ['admin', 'plugins'], queryFn: () 
 
 export function Plugins() {
   const plugins = usePlugins()
-  const awaitReload = useAwaitReload()
   const check = useMutation({
     mutationFn: () => post<UpdateCheck>('/admin/plugins/check'),
     onSuccess: (result) => (result.updates.length > 0 ? haptic.success() : haptic.tap()),
     onError: (error) => toast.error(error),
   })
-  const apply = useMutation({
+  const apply = useReloadMutation({
     mutationFn: (names: string[]) =>
       post<{ results: PluginUpdate[]; reloading: boolean }>('/admin/plugins/update', { names }),
-    onSuccess: (result) => {
-      check.reset()
-      if (result.reloading) awaitReload()
-    },
-    onError: (error) => toast.error(error),
+    onSuccess: () => check.reset(),
+    shouldReload: (result) => result.reloading,
   })
   const [url, setUrl] = useState('')
-  const install = useMutation({
-    mutationFn: () => post('/admin/plugins/install', { url: url.trim() }),
-    onSuccess: () => {
-      setUrl('')
-      awaitReload()
-    },
-    onError: (error) => toast.error(error),
+  const install = useReloadMutation({
+    mutationFn: (source: string) => post('/admin/plugins/install', { url: source }),
+    onSuccess: () => setUrl(''),
   })
 
   const updates = check.data?.updates ?? []
@@ -172,13 +164,14 @@ export function Plugins() {
           autoCapitalize="off"
           spellCheck={false}
           value={url}
+          disabled={install.isPending}
           onChange={(e) => setUrl(e.target.value)}
         />
         <button
           className="btn"
           disabled={!url.trim() || install.isPending || apply.isPending}
           onClick={async () => {
-            if (await confirmDialog(t.plugins.confirmInstall)) install.mutate()
+            if (await confirmDialog(t.plugins.confirmInstall)) install.mutate(url.trim())
           }}
         >
           {install.isPending && <span className="spinner" />}
@@ -201,19 +194,12 @@ export function PluginDetail({ name }: { name: string }) {
     queryFn: () => get<{ manifest: unknown }>(`${path}/manifest`),
     enabled: p?.enabled === true,
   })
-  const awaitReload = useAwaitReload()
-  const setEnabled = useMutation({
+  const setEnabled = useReloadMutation({
     mutationFn: (enabled: boolean) => post(`${path}/enabled`, { enabled }),
-    onSuccess: () => awaitReload(),
-    onError: (error) => toast.error(error),
   })
-  const uninstall = useMutation({
+  const uninstall = useReloadMutation({
     mutationFn: () => del(path),
-    onSuccess: () => {
-      back()
-      awaitReload()
-    },
-    onError: (error) => toast.error(error),
+    onSuccess: () => back(),
   })
   const busy = setEnabled.isPending || uninstall.isPending
 
