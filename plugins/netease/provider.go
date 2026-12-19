@@ -267,22 +267,25 @@ func trackFromSong(ref pluginsdk.Ref, song types.SongDetailData, urlData types.S
 		PageURL:      summary.PageURL,
 		ShareText:    summary.ShareText,
 		ProviderName: displayName,
-		TagFormat:    pluginsdk.TagFormatNetease163Key,
-		Download: pluginsdk.DownloadPolicy{
-			HostReplace: map[string]string{
-				"m8.": "m7.", "m801.": "m701.", "m804.": "m701.", "m704.": "m701.",
-			},
-			ForceHTTPS:       true,
-			ForceMultiThread: true,
-		},
 	}
 	url := types.SongURLData{Code: urlData.Code}
 	if len(urlData.Data) != 0 {
 		url = urlData.Data[0]
 	}
-	track.TagPayload = marker.CreateMarker(song, url)
+	if url.FreeTrialInfo != nil {
+		return track, &pluginsdk.NoAudio{Code: url.Code, Fee: url.Fee, Reason: "网易云仅提供试听片段"}
+	}
 	if url.Url == "" {
 		return track, &pluginsdk.NoAudio{Code: url.Code, Fee: url.Fee, Reason: noAudioReason(url.Code, url.Fee)}
+	}
+	track.TagFormat = pluginsdk.TagFormatNetease163Key
+	track.TagPayload = marker.CreateMarker(song, url)
+	track.Download = pluginsdk.DownloadPolicy{
+		HostReplace: map[string]string{
+			"m8.": "m7.", "m801.": "m701.", "m804.": "m701.", "m704.": "m701.",
+		},
+		ForceHTTPS:       true,
+		ForceMultiThread: true,
 	}
 	track.AudioURL = url.Url
 	track.Size = int64(url.Size)

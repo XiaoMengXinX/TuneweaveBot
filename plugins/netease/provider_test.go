@@ -280,8 +280,25 @@ func TestResolveNoAudio(t *testing.T) {
 	if !errors.As(err, &noAudio) || noAudio.Code != 404 || noAudio.Fee != 1 || noAudio.Reason != "需要网易云黑胶 VIP" {
 		t.Fatalf("err = %v", err)
 	}
-	if track == nil || track.Title != "Song" || track.AudioURL != "" {
+	if track == nil || track.Title != "Song" || track.AudioURL != "" || track.TagPayload != nil {
 		t.Errorf("track = %+v", track)
+	}
+}
+
+func TestResolveTrial(t *testing.T) {
+	setTestClient(t, func(*http.Request) (*http.Response, error) {
+		return jsonResponse(`{
+			"/api/v3/song/detail":{"songs":[{"id":123,"name":"Song","dt":180000}]},
+			"/api/song/enhance/player/url/v1":{"code":200,"data":[{
+				"code":200,"url":"https://m8.music.126.net/preview.mp3","freeTrialInfo":{"start":0,"end":30}
+			}]}
+		}`), nil
+	})
+	track, err := resolve(pluginsdk.Ref{ID: "123"})
+	var blocked *pluginsdk.NoAudio
+	if !errors.As(err, &blocked) || !strings.Contains(blocked.Reason, "试听") ||
+		track == nil || track.Title != "Song" || track.AudioURL != "" || track.TagPayload != nil {
+		t.Fatalf("trial returned %+v, %v", track, err)
 	}
 }
 
