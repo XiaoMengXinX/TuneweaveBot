@@ -9,12 +9,17 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -32,6 +37,11 @@ jobs:
         run: go test ./...
       - name: Test pluginsdk
         run: cd pluginsdk && go test ./...
+      - name: Check NetEase plugin
+        if: github.event_name == 'pull_request'
+        run: |
+          (cd plugins/netease && GOOS=wasip1 GOARCH=wasm go vet ./... && go test ./...)
+          bash build-plugins.sh
       - name: Build
         run: |
           sudo timedatectl set-timezone Asia/Shanghai

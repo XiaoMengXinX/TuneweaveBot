@@ -2,16 +2,7 @@ name: Plugin
 
 on:
   push:
-    branches:
-      - master
-    paths:
-      - plugins/netease/**
-      - pluginsdk/**
-      - build-plugins.sh
-      - .github/workflows/plugin.yml
-  pull_request:
-    branches:
-      - master
+    branches: [master]
     paths:
       - plugins/netease/**
       - pluginsdk/**
@@ -20,39 +11,63 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
-concurrency:
-  group: plugin-release
-
-env:
-  RELEASE: plugin
+concurrency: plugin-${{ github.ref }}
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: true
+          cache-dependency-path: plugins/netease/go.sum
       - name: Test
-        run: cd plugins/netease && GOOS=wasip1 GOARCH=wasm go vet ./... && go test ./...
+        working-directory: plugins/netease
+        run: |
+          GOOS=wasip1 GOARCH=wasm go vet ./...
+          go test ./...
       - name: Build
         env:
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/plugin
         run: bash build-plugins.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netease
+          path: |
+            dist/plugins/netease.wasm.gz
+            dist/plugins/version.json
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: netease
       - name: Publish
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          git tag -f "$RELEASE"
-          git push -f origin "refs/tags/$RELEASE"
-          notes=$(jq -r '"版本: \(.version)\n构建时间: \(.build_time)\nCommit: \(.commit)"' dist/plugins/version.json)
-          gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "$RELEASE" --notes "" --latest=false --verify-tag
-          gh release edit "$RELEASE" --title "$RELEASE" --notes "$notes" --latest=false
-          gh release upload "$RELEASE" dist/plugins/*.wasm.gz dist/plugins/version.json --clobber
+          jq -e '.commit == env.GITHUB_SHA' version.json >/dev/null
+          jq -er '"\(.sha256)  netease.wasm.gz"' version.json | sha256sum -c -
+          notes=$(jq -r '"版本: \(.version)\n构建时间: \(.build_time)\nCommit: \(.commit)"' version.json)
+          if gh release view plugin >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/plugin" -f sha="$GITHUB_SHA" --silent
+            gh release upload plugin netease.wasm.gz --clobber
+            gh release upload plugin version.json --clobber
+            gh release edit plugin --notes "$notes" --latest=false
+          else
+            gh release create plugin netease.wasm.gz version.json \
+              --target "$GITHUB_SHA" --title plugin --notes "$notes" --latest=false
+          fi
