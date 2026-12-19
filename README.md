@@ -42,9 +42,11 @@ Bot API 服务：使用时填写其中的 `TELEGRAM_API_ID` / `TELEGRAM_API_HASH
 
 ### 预编译版本
 
-从 [Releases](https://github.com/XiaoMengXinX/TuneweaveBot/releases) 下载主程序，从
-[plugin release](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin) 下载
-`netease.wasm.gz` 放进 `plugins/`，然后：
+从 [Releases](https://github.com/XiaoMengXinX/TuneweaveBot/releases) 下载对应系统的主程序和同一版本的
+`netease.wasm.gz`，将插件放进 `plugins/`。后续更新也可从 [网易云音乐插件](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/plugin) 下载。
+
+从ABI v1升级时，先备份配置和数据库，停止Bot，一起替换主程序和所有已启用的插件，再启动Bot。
+ABI v2宿主只加载ABI v2插件。尚未提供兼容版本的插件可在对应的 `[plugins.<name>]` 段中设置 `enabled = false`，并确保默认音源仍可用。
 
 ```sh
 ./TuneweaveBot -c config.toml

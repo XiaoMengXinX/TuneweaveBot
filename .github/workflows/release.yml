@@ -56,6 +56,11 @@ jobs:
             CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags "${LDFlags}" \
               -o "dist/TuneweaveBot_${GOOS}_${GOARCH}${suffix}" ./cmd/tuneweavebot
           done
+      - name: Build matching NetEase plugin
+        env:
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/plugin
+          OUT_DIR: dist
+        run: bash build-plugins.sh
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
