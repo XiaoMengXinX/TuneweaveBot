@@ -12,6 +12,7 @@ import (
 
 // webLogin 是从面板发起的登录会话，结束后保留终态供页面读取。字段由 webState.loginMu 保护。
 type webLogin struct {
+	release   func()
 	id        string
 	owner     int64
 	provider  string
@@ -121,6 +122,7 @@ func (a *App) beginWebLogin(ctx context.Context, auth provider.Authenticator, mo
 		return nil, err
 	}
 	session := &webLogin{
+		release:  challenge.Close,
 		id:       newUpdateToken(),
 		provider: auth.Name(),
 		kind:     challenge.Type,
@@ -148,6 +150,10 @@ func (a *App) beginWebLogin(ctx context.Context, auth provider.Authenticator, mo
 }
 
 func (a *App) runWebLogin(ctx context.Context, auth provider.Authenticator, session *webLogin) {
+	if session.release != nil {
+		defer session.release()
+		session.release = nil
+	}
 	report := func(ev loginEvent) { a.setWebLoginEvent(session, ev) }
 	if session.kind != "token" {
 		a.pollQRLogin(ctx, auth, session.key, session.expiresAt, report)

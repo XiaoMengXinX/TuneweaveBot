@@ -154,6 +154,7 @@ type Manifest struct {
 	// AuthRequired 为 true 时，未登录会暂停该插件的下载。
 	AuthRequired     bool      `json:"auth_required"`
 	AuthFallback     string    `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
+	YouTubeOAuth     bool      `json:"youtube_oauth,omitempty"`
 	DefaultTagFormat string    `json:"default_tag_format,omitempty"`
 	Commands         []Command `json:"commands,omitempty"`
 	Resources        Resources `json:"resources,omitzero"`

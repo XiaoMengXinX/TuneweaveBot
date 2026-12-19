@@ -30,6 +30,8 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("url = \"\"                                # 面板（Mini App）的公网 HTTPS 地址，填写后启用并自动注册到 bot 的 Menu Button；留空不启动\n")
 	fmt.Fprintf(&b, "listen = %s               # 面板 HTTP 服务的监听地址，由 cloudflared 或反向代理转发到这里；保持只监听本机\n\n", strconv.Quote(d.WebApp.Listen))
 
+	b.WriteString("youtube_client_id = \"\"                   # 可选，Google OAuth Web Client\n")
+	b.WriteString("youtube_client_secret = \"\"               # 可用 TUNEWEAVE_WEBAPP_YOUTUBE_CLIENT_SECRET 提供\n\n")
 	b.WriteString("[plugins]\n")
 	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
 	b.WriteString("default = \"\"                             # 默认 provider，/music、/search、/login 未指定时使用\n")

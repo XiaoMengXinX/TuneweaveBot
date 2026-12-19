@@ -170,6 +170,12 @@ func (a *AuthAdapter) Status(ctx context.Context) (provider.AuthStatus, error) {
 }
 
 func (a *AuthAdapter) Begin(ctx context.Context, mode string) (*provider.AuthChallenge, error) {
+	if a.plugin.youtube != nil && (mode == "" || mode == "oauth") {
+		return a.plugin.youtube.begin(), nil
+	}
+	if mode == "oauth" {
+		return nil, provider.ErrUnsupported
+	}
 	var out provider.AuthChallenge
 	if err := a.plugin.call(ctx, "auth.begin", map[string]string{"mode": mode}, nil, &out); err != nil {
 		return nil, err
@@ -178,6 +184,16 @@ func (a *AuthAdapter) Begin(ctx context.Context, mode string) (*provider.AuthCha
 }
 
 func (a *AuthAdapter) Poll(ctx context.Context, key string) (*provider.AuthState, error) {
+	if a.plugin.youtube != nil {
+		ctx, cancel := context.WithTimeout(ctx, a.plugin.runtime.cfg.CallTimeout)
+		defer cancel()
+		state, err := a.pollYouTube(ctx, key)
+		if err != nil {
+			a.plugin.runtime.log.Warnln(err)
+			return &provider.AuthState{State: provider.AuthDenied}, nil
+		}
+		return state, nil
+	}
 	var out provider.AuthState
 	if err := a.plugin.call(ctx, "auth.poll", map[string]string{"key": key}, nil, &out); err != nil {
 		return nil, err

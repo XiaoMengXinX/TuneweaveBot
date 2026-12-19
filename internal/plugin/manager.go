@@ -151,6 +151,10 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		return err
 	}
 	m.auths = auth.New(authenticators...)
+	// 只有完成注册的插件可以使用宿主授权，试加载和初始化期间禁止发起授权请求。
+	if p := m.plugins[youtubeProvider]; p != nil && p.youtube != nil {
+		p.youtube.auths = m.auths
+	}
 	for _, p := range m.plugins {
 		if err := os.Remove(backupPath(p.path)); err != nil && !os.IsNotExist(err) {
 			m.runtime.log.Warnf("删除插件 %s 的更新备份失败: %v", p.manifest.Name, err)

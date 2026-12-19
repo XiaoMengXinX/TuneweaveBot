@@ -72,9 +72,10 @@ const (
 	LoginFailed      = "登录失败，请稍后重试"
 	CancelLogin      = "取消登录"
 
-	LoginUnsupported = "当前 Provider 不支持登录"
-	LoginSessionOver = "登录会话已结束，可发送 /login"
-	LoginNoSession   = "当前没有进行中的登录会话，可发送 /login"
+	LoginUnsupported     = "当前 Provider 不支持登录"
+	LoginModeUnsupported = "当前平台未启用此登录方式"
+	LoginSessionOver     = "登录会话已结束，可发送 /login"
+	LoginNoSession       = "当前没有进行中的登录会话，可发送 /login"
 
 	CheckingUpdates    = "正在检查插件更新..."
 	NoPluginUpdates    = "插件均已是最新版本"

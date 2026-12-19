@@ -16,6 +16,7 @@ import (
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
@@ -101,6 +102,9 @@ func (a *App) webHandler() http.Handler {
 	user := func(pattern string, fn apiFunc) { mux.Handle(pattern, a.api(false, apiTimeout, fn)) }
 	admin := func(pattern string, fn apiFunc) { mux.Handle(pattern, a.api(true, apiTimeout, fn)) }
 
+	if a.cfg.WebApp.YouTubeClientID != "" {
+		mux.HandleFunc("GET "+plugin.YouTubeCallbackPath, a.plugins.YouTubeCallback)
+	}
 	user("GET /api/me", a.apiMe)
 	user("GET /api/overview", a.apiOverview)
 	user("GET /api/songs", a.apiSongs)

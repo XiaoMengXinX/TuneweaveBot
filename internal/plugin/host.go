@@ -20,11 +20,13 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
 // instanceState 是一个插件实例可见的宿主能力。
 type instanceState struct {
+	youtube      *youtubeAuth
 	plugin       string
 	config       json.RawMessage
 	kv           *store.Store
@@ -343,6 +345,20 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 		}
 	}
 
+	useYouTube := req.Header.Get("Authorization") == "Tuneweave YouTube"
+	if useYouTube {
+		if s.youtube == nil || s.youtube.auths == nil {
+			cancel()
+			return nil, errors.New("YouTube OAuth 未启用")
+		}
+		if err := s.youtube.authorize(req); errors.Is(err, provider.ErrAuthRequired) {
+			// 授权已撤销，池中仍持有 OAuth 标记的实例继续以访客身份请求。
+			req.Header.Del("Authorization")
+		} else if err != nil {
+			cancel()
+			return nil, err
+		}
+	}
 	start := time.Now()
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -355,6 +371,9 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 	}
 	s.logDebug("HTTP %s %s -> %d，耗时 %s", req.Method, logURL(u), resp.StatusCode, time.Since(start).Round(time.Millisecond))
 
+	if useYouTube && resp.StatusCode == http.StatusUnauthorized && ctx.Value(youtubeCandidate{}) == nil {
+		s.youtube.reject(req.Header.Get("Authorization"))
+	}
 	if s.streams == nil {
 		s.streams = map[uint32]*httpStream{}
 	}

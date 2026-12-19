@@ -77,12 +77,19 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	challenge, err := auth.Begin(ctx, mode)
 	if err != nil {
 		a.log.Errorln(err)
-		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
+		message := render.LoginKeyFailed
+		if errors.Is(err, provider.ErrUnsupported) {
+			message = render.LoginModeUnsupported
+		}
+		if _, err := a.reply(ctx, m, message); err != nil {
 			a.log.Errorln(err)
 		}
 		return
 	}
 
+	if challenge.Close != nil {
+		defer challenge.Close()
+	}
 	sessCtx, cancelSession := context.WithCancelCause(ctx)
 	defer cancelSession(nil)
 	a.setLoginCancel(cancelSession)
@@ -96,12 +103,12 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 }
 
-// parseLoginArgs 解析 /login 参数：provider 名与可选的登录方式（token）。
+// parseLoginArgs 解析 /login 参数：provider 名与可选的登录方式（token 或 oauth）。
 func parseLoginArgs(args string) (providerName, mode string) {
 	fields := strings.Fields(args)
 	for _, f := range fields {
-		if f == "token" {
-			mode = "token"
+		if f == "token" || f == "oauth" {
+			mode = f
 			continue
 		}
 		if providerName == "" {
@@ -123,13 +130,17 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 	}
 	validity := loginQRValidity(challenge)
 	expiresAt := time.Now().Add(validity)
+	keyboard := cancelLoginKeyboard()
+	if challenge.Type == "link" {
+		keyboard.InlineKeyboard = append([][]models.InlineKeyboardButton{{{Text: "打开授权页面", URL: challenge.Content}}}, keyboard.InlineKeyboard...)
+	}
 	photo, err := a.tg.SendPhoto(ctx, &tgb.SendPhotoParams{
 		ChatID:          m.Chat.ID,
 		Photo:           &models.InputFileUpload{Filename: "login-qr.png", Data: bytes.NewReader(png)},
 		Caption:         render.LoginQRCaption(int(validity / time.Second)),
 		ParseMode:       models.ParseModeHTML,
 		ReplyParameters: &models.ReplyParameters{MessageID: m.ID},
-		ReplyMarkup:     cancelLoginKeyboard(),
+		ReplyMarkup:     keyboard,
 	})
 	if err != nil {
 		a.log.Errorln(err)
@@ -154,7 +165,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		text, markup := ev.text(), emptyKeyboard()
 		switch ev.state {
 		case loginWaiting:
-			text, markup = render.LoginQRCaption(ev.remain), cancelLoginKeyboard()
+			text, markup = render.LoginQRCaption(ev.remain), keyboard
 		case loginScanned:
 			markup = cancelLoginKeyboard()
 		}
@@ -428,6 +439,9 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 					return
 				}
 				report(loginEvent{state: loginSuccess, nickname: state.Nickname, note: note})
+				return
+			case provider.AuthDenied:
+				report(loginEvent{state: loginFailed})
 				return
 			case provider.AuthExpired:
 				report(loginEvent{state: loginExpired})

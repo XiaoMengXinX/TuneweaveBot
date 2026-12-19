@@ -24,6 +24,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"golang.org/x/oauth2"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
@@ -31,6 +32,7 @@ import (
 )
 
 type RuntimeConfig struct {
+	YouTube              YouTubeConfig
 	CallTimeout          time.Duration
 	MemoryMB             int // 单个实例的内存上限，插件可在 Settings 中另设
 	HTTPMaxBytes         int64
@@ -281,6 +283,7 @@ func (i *instance) call(ctx context.Context, action string, payload any, blob []
 }
 
 type Plugin struct {
+	youtube      *youtubeAuth
 	runtime      *Runtime
 	manifest     Manifest
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
@@ -335,7 +338,19 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	probe.state.allowedHosts = p.allowedHosts
 	probe.state.mediaCapable = p.mediaCapable
 
-	if err := r.initInstance(ctx, probe, ""); err != nil {
+	if manifest.YouTubeOAuth && manifest.Name == youtubeProvider && manifest.has("auth") && r.cfg.YouTube.ClientID != "" {
+		p.youtube, err = newYouTubeAuth(r.cfg.YouTube, p.httpClient, r.store)
+		if err != nil {
+			r.discard(ctx, probe)
+			_ = p.engine.Close(ctx)
+			return nil, err
+		}
+		probe.state.youtube = p.youtube
+		if p.youtube.token != nil {
+			p.credential = youtubeCredential
+		}
+	}
+	if err := r.initInstance(ctx, probe, p.credential); err != nil {
 		r.discard(ctx, probe)
 		_ = p.engine.Close(ctx)
 		return nil, err
@@ -458,6 +473,7 @@ func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string) (Ma
 func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string, hosts []string) (*instance, error) {
 	name := fmt.Sprintf("plugin/%s/%d", pluginName, r.seq.Add(1))
 	state := &instanceState{
+		youtube:      p.youtube,
 		plugin:       pluginName,
 		config:       p.config,
 		kv:           r.store,
@@ -651,8 +667,22 @@ func (p *Plugin) broadcastCredential(ctx context.Context, credential string) err
 		instances = append(instances, inst)
 	}
 
+	var token *oauth2.Token
+	if p.youtube != nil && strings.HasPrefix(credential, youtubeCredential+":") {
+		var err error
+		token, err = p.youtube.grant(credential)
+		if err != nil {
+			return err
+		}
+		credential = youtubeCredential
+	}
 	payload := map[string]string{"credential": credential}
 	err := p.runtime.store.PluginTransaction(ctx, func(tx *store.Store) error {
+		if p.youtube != nil {
+			if err := p.youtube.save(tx, token); err != nil {
+				return err
+			}
+		}
 		for _, inst := range instances {
 			inst.state.kv = tx
 			err := inst.call(ctx, "auth.apply", payload, nil, nil)
@@ -676,6 +706,9 @@ func (p *Plugin) broadcastCredential(ctx context.Context, credential string) err
 			instances[i] = nil
 		}
 		return err
+	}
+	if p.youtube != nil {
+		p.youtube.token = token
 	}
 	p.credential = credential
 	return nil

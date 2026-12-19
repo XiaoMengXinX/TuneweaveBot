@@ -15,6 +15,9 @@ debug = false                                 # 在 [log] level 为 debug 时记
 url = ""                  # 面板（Mini App）的公网 HTTPS 地址，填写后启用并自动注册到 bot 的 Menu Button；留空不启动
 listen = "127.0.0.1:8080" # 面板 HTTP 服务的监听地址，由 cloudflared 或反向代理转发到这里；保持只监听本机
 
+youtube_client_id = ""     # 可选，Google OAuth Web Client
+youtube_client_secret = "" # 可用 TUNEWEAVE_WEBAPP_YOUTUBE_CLIENT_SECRET 提供
+
 [plugins]
 dir = "./plugins"                # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins
 default = "netease"              # 默认 provider，/music、/search、/login 未指定时使用

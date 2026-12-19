@@ -17,6 +17,7 @@ import (
 
 	"gorm.io/gorm/logger"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
@@ -244,4 +245,17 @@ func TestWebAppErrorLanguage(t *testing.T) {
 			t.Errorf("X-Language %q: error = %q, want %q", lang, body["error"], want)
 		}
 	}
+}
+
+func TestYouTubeClientSecretMasked(t *testing.T) {
+	section := hostSection("webapp", config.WebAppConfig{YouTubeClientSecret: "private"})
+	for _, field := range section.Items {
+		if field.Key == "youtube_client_secret" {
+			if !field.Secret || !field.Set || field.Value != "" {
+				t.Fatal("client secret must only report whether it is set")
+			}
+			return
+		}
+	}
+	t.Fatal("missing client secret field")
 }

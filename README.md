@@ -224,7 +224,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 | 命令 | 说明 |
 | --- | --- |
-| `/login [provider] [token]` | 扫码登录，或带 `token` 后回复消息提交 token/cookie |
+| `/login [provider] [mode]` | 默认按插件提示登录。用 `token` 提交凭据，用 `oauth` 发起YouTube Music授权 |
 | `/reload` | 等当前任务完成后重载配置与插件 |
 | `/checkupdate` | 检查插件更新 |
 | `/plugin [插件名]` | 查看插件状态（版本、构建、登录、更新）；带插件名时显示 manifest |
@@ -236,6 +236,8 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 **登录**由管理员在私聊或面板操作。网易云音乐和Spotify需要登录才能下载新歌，凭据失效后每2小时提醒一次，已缓存歌曲仍可发送。QQ音乐和YouTube Music支持访客访问，实际可播放范围由平台决定。
 
 **QQ音乐**支持 `/login qq` 扫码和 `/login qq token` 提交Cookie。扫码请在2分钟内用手机QQ确认。默认音质为 `high`，按可用权限逐档降低。启用 `auto_renew` 后，插件在定时检查时尝试用完整的QQ授权信息续期，续期结果保存在插件KV。请保护配置文件与数据库。
+
+**YouTube Music**从插件1.1.0起支持可选的Google OAuth。在Google Cloud启用YouTube Data API v3，创建Web应用客户端，把面板域名下的 `/oauth/youtube/callback` 注册为HTTPS回调地址，并将该路径转发给面板。在 `[webapp]` 设置 `url`、`youtube_client_id` 和 `youtube_client_secret`，重启后通过 `/login ytm oauth` 或管理面板授权。宿主请求 `youtube.readonly` 权限，在数据库保存和续期令牌。`/login ytm token` 可切换到Cookie。Google授权和歌曲播放权限由平台分别判断。
 
 **Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据比对歌名、艺人和时长。匹配成功后按YouTube Music来源上传和缓存，平台限流时直接提示稍后重试。
 
