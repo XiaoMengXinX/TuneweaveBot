@@ -15,40 +15,52 @@
 
 1. 在 [@BotFather](https://t.me/BotFather) 创建Bot，取得Token。
 2. 把 [config_example.toml](config_example.toml) 复制为 `config.toml`。在 `[bot]` 下填写 `token` 和管理员的Telegram用户ID（如 `admin = [123456]`）。也可用环境变量 `TUNEWEAVE_BOT_TOKEN` 设置Token。
-3. 选择下面一种方式启动，然后私聊Bot发送 `/search 春日影` 试试。
+3. 选择下面一种方式启动Bot，再[安装插件](#安装插件)。
 
 ### Docker
 
-把 [docker-compose.yml](docker-compose.yml) 和 `config.toml` 放在同一目录，下载默认的网易云音乐插件并启动Bot。
+把 [docker-compose.yml](docker-compose.yml) 和 `config.toml` 放在同一目录后启动Bot。
 
 ```sh
 mkdir -p data plugins
-curl -fL -o plugins/netease.wasm.gz \
-  https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/netease.wasm.gz
 docker compose up -d --no-deps bot
 ```
 
-镜像的 `latest` 包含预发布版。升级时保留 `data/`、`plugins/` 和可写的 `config.toml`。
+`latest` 指向最新的正式版，预发布版需指定版本标签。升级时保留 `data/`、`plugins/` 和可写的 `config.toml`。
 
 ### 直接运行
 
-从 [Releases](https://github.com/XiaoMengXinX/TuneweaveBot/releases) 下载对应系统的主程序和同版 `netease.wasm.gz`。把插件放进 `plugins/`，将主程序改名为 `TuneweaveBot`。Linux和macOS用户可用以下命令启动。
+从 [Releases](https://github.com/XiaoMengXinX/TuneweaveBot/releases) 下载对应系统的主程序，改名为 `TuneweaveBot`。Linux和macOS用户可用以下命令启动。
 
 ```sh
 chmod +x TuneweaveBot
 ./TuneweaveBot -c config.toml
 ```
 
+### 安装插件
+
+Bot不带音源也能启动，安装并启用插件后即可点歌。从[官方插件](#官方插件)中挑选需要的平台，用下面任一方式安装。
+
+- 已[启用管理面板](#管理员操作)时，在面板的插件页粘贴插件下载地址。
+- 把 `.wasm.gz` 下载到 `plugins/` 目录，然后私聊Bot发送 `/reload`。
+
+```sh
+curl -fL -o plugins/qqmusic.wasm.gz \
+  https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qqmusic.wasm.gz
+```
+
+安装后私聊Bot发送 `/search 春日影` 试试。
+
 ## 官方插件
 
 | 平台 | 仓库 | 点歌示例 | 登录方式 |
 | --- | --- | --- | --- |
-| 网易云音乐 | [plugins/netease](plugins/netease/) | `/netease 春日影` | 可用访客模式，推荐 `/login ne` 扫码 |
-| QQ音乐 | [TuneweaveBot-QQMusic](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic) | `/qqmusic 雑踏、僕らの街` | 可用访客模式，推荐 `/login qq` 扫码 |
+| 网易云音乐 | [plugins/netease](plugins/netease/) | `/netease 春日影` | 推荐 `/login ne` 扫码，也可用访客模式 |
+| QQ音乐 | [TuneweaveBot-QQMusic](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic) | `/qqmusic 雑踏、僕らの街` | 推荐 `/login qq` 扫码，也可用访客模式 |
 | Spotify | [TuneweaveBot-Spotify](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify) | `/spotify 聿日箋秋` | `/login sp token` 提交 `sp_dc` |
 | YouTube Music | [TuneweaveBot-YouTubeMusic](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic) | `/ytmusic 春日影` | 支持访客模式，按需[提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie) |
 
-点击仓库链接查看安装说明。管理员可在面板安装插件，也可将 `.wasm.gz` 放入插件目录后发送 `/reload`。如果只用其他平台，请把 `[plugins]` 下的 `default` 改为已启用的插件名，例如 `"qqmusic"`。
+点击仓库链接查看下载地址和登录说明。安装多个平台时，Bot默认使用第一个已启用的音源。管理员可在面板的插件页指定默认音源，也可修改 `[plugins]` 下的 `default`，例如 `"qqmusic"`。
 
 同时启用Spotify和YouTube Music后，Spotify未登录时会转到YouTube Music搜索。发送Spotify单曲链接时，Bot会尝试匹配同一歌曲。匹配失败可用 `/search ytm 歌名 艺人` 手动选择。
 

@@ -94,7 +94,9 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 
 文件名（去掉 `.wasm` / `.wasm.gz`）对应配置段 `[plugins.<name>]`，插件通过 manifest 的 `name`
 注册为 provider，两者应保持一致（面板安装时按 manifest 的 `name` 命名文件）。
-`[plugins.<name>] enabled = false` 的插件不加载。`[plugins] default` 填manifest中的 `name`，留空时按文件名顺序选择第一个已启用的provider。指定的默认音源不可用或没有可用的provider时宿主拒绝启动。
+`[plugins.<name>] enabled = false` 的插件不加载。`[plugins] default` 填manifest中的 `name`，留空时按文件名顺序选择第一个已启用的provider。指定的默认音源未启用或不提供provider能力时，宿主记录警告并在本次运行中改用第一个可用的provider，配置保持原值，该插件恢复后重载即重新生效。
+
+启动Bot时插件目录不存在会自动创建。目录为空、插件全部停用或没有provider时宿主照常启动，点歌和搜索提示尚未启用音源插件，其余插件声明的能力照常可用。插件损坏、ABI不兼容、插件名重复或目录无法读取时宿主报错退出。
 
 ---
 
@@ -188,7 +190,7 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 | `Auth` | `Authenticator`：`Status`、`Begin`、`Apply` | auth |
 | `Manifest.Media = true` | 使用 `Context.OpenMedia` / `DownloadToScratch` | media（见 §9） |
 
-能力相互独立，只有**默认 provider** 必须具备 `provider` 能力。`Init` 可选，在每个实例创建时
+能力相互独立，插件可以只声明其中一部分。`Init` 可选，在每个实例创建时
 调用一次，参数 `credential` 为当前凭据，缺省为空。
 
 `Provider` 的值还可以实现下面的可选接口，没实现的 action 由 SDK 返回 `unsupported`：
@@ -458,7 +460,7 @@ moof+mdat 处理），实例内存只取决于单个分片大小，与音轨时�
 插件是半可信代码，运行在 wazero 沙箱中，只能通过宿主导出的能力访问外部世界。宿主
 限制 HTTP 目标、响应大小、内存与调用时长。插件返回的 `audio_url` / `cover_url` 在
 下载前也会做 scheme 与私网检查（可用 `[plugins] allow_private_networks` 放开，仅供
-本地测试）。宿主不内置任何平台实现，默认 provider 由 `[plugins] default` 决定。
+本地测试）。宿主不内置任何平台实现，默认 provider 由 `[plugins] default` 指定或自动选择。
 
 `[plugins] fs_dir` 把一个目录**只读**挂进所有插件的沙箱（默认不挂）。所有插件共享
 一个可写的 `/scratch` 挂载，用于单次调用内的临时文件，宿主启动时会清空它。只读挂载仍可能被相对路径 `../../` 越界读取 `fs_dir` 之上的文件，所以只在

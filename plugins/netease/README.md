@@ -1,10 +1,10 @@
 # 网易云音乐插件
 
-[TuneweaveBot](../../README.md)默认音源。支持单曲、播客节目、歌词和听歌识曲。访客可以播放公开歌曲。只有试听片段时，Bot会提示并跳过下载。
+[TuneweaveBot](../../README.md)的网易云音乐音源。支持单曲、播客节目、歌词和听歌识曲。访客可以播放公开歌曲。只有试听片段时，Bot会提示并跳过下载。
 
 ## 安装
 
-首次部署时，将[主程序同版](https://github.com/XiaoMengXinX/TuneweaveBot/releases)的 `netease.wasm.gz` 放入 `plugins/`。已运行的Bot也可以在面板粘贴以下地址安装：
+在面板的插件页粘贴以下地址安装。也可下载后放入 `plugins/`，再发送 `/reload`。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot/releases/download/plugin/netease.wasm.gz
