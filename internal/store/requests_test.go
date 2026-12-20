@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -171,5 +172,18 @@ func TestStatsMixedTimezones(t *testing.T) {
 	}
 	if len(got) != 3 || got["2026-11-11"] != 2 || got["2026-11-12"] != 1 || got["2026-11-17"] != 1 {
 		t.Errorf("UTC+8 的每日新增缓存 = %v, want 11-11:2 11-12:1 11-17:1", got)
+	}
+}
+
+// 面板按平台筛选缓存时按 provider 定位并直接得到 id 倒序，不逐行扫描整张表。
+func TestListSongsByProviderUsesIndex(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "plan.db"))
+	var plan []struct{ Detail string }
+	const query = "SELECT * FROM `song_infos` WHERE provider = ? AND `song_infos`.`deleted_at` IS NULL ORDER BY id DESC LIMIT 100"
+	if err := s.db.Raw("EXPLAIN QUERY PLAN "+query, "spotify").Scan(&plan).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 1 || !strings.Contains(plan[0].Detail, "provider=?") {
+		t.Fatalf("plan = %+v", plan)
 	}
 }
