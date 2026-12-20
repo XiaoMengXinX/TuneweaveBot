@@ -68,6 +68,15 @@ func (r *Registry) Enabled() []Provider {
 
 // Match 先识别 provider:id，再按默认 provider、注册顺序尝试各 provider 的 Match。
 func (r *Registry) Match(ctx context.Context, text string) (*Ref, Provider, bool) {
+	return r.match(ctx, text, false)
+}
+
+// MatchAutomatic 用于普通聊天消息，允许平台过滤无关链接。
+func (r *Registry) MatchAutomatic(ctx context.Context, text string) (*Ref, Provider, bool) {
+	return r.match(ctx, text, true)
+}
+
+func (r *Registry) match(ctx context.Context, text string, automatic bool) (*Ref, Provider, bool) {
 	if ref, p, ok := r.matchExplicit(ctx, text); ok {
 		return ref, p, true
 	}
@@ -83,7 +92,13 @@ func (r *Registry) Match(ctx context.Context, text string) (*Ref, Provider, bool
 		if !mayMatch(p, text) {
 			continue
 		}
-		ref, ok := p.Match(ctx, text)
+		match := p.Match
+		if filter, ok := p.(interface {
+			MatchAutomatic(context.Context, string) (*Ref, bool)
+		}); automatic && ok {
+			match = filter.MatchAutomatic
+		}
+		ref, ok := match(ctx, text)
 		if !ok || ref == nil {
 			continue
 		}

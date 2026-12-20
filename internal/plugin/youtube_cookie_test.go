@@ -152,6 +152,9 @@ func TestYouTubeConcurrentRenewalWASM(t *testing.T) {
 	var calls int
 	p := loadYouTubePlugin(t, wasm, st, func(req *http.Request) (*http.Response, error) {
 		session := req.Header.Get("Cookie")
+		if req.URL.Path == "/youtubei/v1/next" {
+			return youtubeReply(200, "{}")
+		}
 		if req.URL.Path == "/youtubei/v1/player" {
 			calls++
 			switch calls {

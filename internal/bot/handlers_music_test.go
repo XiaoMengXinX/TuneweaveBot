@@ -223,3 +223,31 @@ func TestResolveAuthRequiredPausesDownloads(t *testing.T) {
 		t.Errorf("状态消息 = %q, want %q", edited, want)
 	}
 }
+
+type manualOnlyProvider struct {
+	*fakeProvider
+	automaticText string
+}
+
+func (p *manualOnlyProvider) MatchAutomatic(_ context.Context, text string) (*provider.Ref, bool) {
+	p.automaticText = text
+	return nil, false
+}
+
+func TestAutomaticLinkFilter(t *testing.T) {
+	a := newTestApp(nil)
+	p := &manualOnlyProvider{fakeProvider: newFakeProvider()}
+	var err error
+	a.providers, err = provider.NewRegistry(p.Name(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &models.Message{Text: songLink(123)}
+	a.handleDefault(t.Context(), nil, &models.Update{Message: m})
+	if p.automaticText != m.Text {
+		t.Fatal("automatic match did not receive the message link")
+	}
+	if ref, ok := a.messageRef(t.Context(), m); !ok || ref.ID != "123" {
+		t.Fatal("explicit reply should still recognize the link")
+	}
+}

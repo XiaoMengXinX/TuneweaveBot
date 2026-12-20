@@ -60,6 +60,11 @@ type Provider interface {
 	Resolve(c *Context, ref Ref) (*Track, error)
 }
 
+// AutomaticMatcher 仅在普通消息自动点歌时调用，可查询平台分类并忽略非音乐链接。
+type AutomaticMatcher interface {
+	MatchAutomatic(c *Context, text string) (*Ref, error)
+}
+
 // Searcher 是 Provider 的可选能力：按关键词搜索，total 为结果总数。
 type Searcher interface {
 	Search(c *Context, keyword string, limit, offset int) (items []TrackSummary, total int, err error)
@@ -229,7 +234,11 @@ func (p *Plugin) dispatch(c *Context, action string, payload, blob []byte) (any,
 	if p.Provider != nil {
 		switch action {
 		case "provider.match":
-			ref, err := p.Provider.Match(c, in.Text)
+			match := p.Provider.Match
+			if impl, ok := p.Provider.(AutomaticMatcher); in.Mode == "auto" && ok {
+				match = impl.MatchAutomatic
+			}
+			ref, err := match(c, in.Text)
 			return map[string]*Ref{"ref": ref}, err
 		case "provider.resolve":
 			track, err := p.Provider.Resolve(c, in.Ref)

@@ -207,6 +207,7 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 （`Submit`，token 登录），见 §6。
 
 - `Match`：宿主自动识别消息时只处理含 `://` 或 `.` 的候选文本。点歌命令还会传入ID或关键词。除短链跳转外，只做本地解析。无法识别时返回 `nil, nil`。
+- `AutomaticMatcher`：普通消息自动点歌时，宿主在 `provider.match` 传入 `mode: "auto"`。实现 `MatchAutomatic` 的插件可查询平台分类，返回 `nil, nil` 时静默跳过。命令、主动引用和未实现该接口的插件继续使用 `Match`。
 - `Resolve`：返回元数据与可下载音频。没有音频时把元数据和 `*pluginsdk.NoAudio` 一起返回：
   `return track, &pluginsdk.NoAudio{Reason: "无版权或已下架"}`。`Reason` 是给用户看的原因，
   宿主原样展示，空时显示通用提示。

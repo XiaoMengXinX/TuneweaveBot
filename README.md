@@ -260,7 +260,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **QQ音乐**也支持通过 `/login qq token` 提交Cookie。默认音质为 `hires`，按可用权限逐档降低。插件从 `v1.1.0` 起默认开启 `auto_renew`，已有的 `auto_renew = false` 仍然生效。登录检查时，若凭据创建已超过20小时且未满24小时，插件会用现有授权字段尝试续期。缺少创建时间时只检查登录状态。新凭据验证通过后才会替换原凭据。
 
-**YouTube Music**支持访客搜索和公开音频上传。需要登录时，管理员可私聊发送 `/login ytm token` 或在面板选择凭据登录，按提示粘贴单行Cookie或Netscape格式的YouTube条目。详见[提取并提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie)。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
+**YouTube Music**支持访客搜索和公开音频上传。配合支持自动分类的插件，普通消息中的YouTube Music单曲链接可直接点歌，其他YouTube链接只对音乐类视频自动点歌。可用 `/ytmusic <链接>` 主动点歌。需要登录时，管理员可私聊发送 `/login ytm token` 或在面板选择凭据登录，按提示粘贴单行Cookie或Netscape格式的YouTube条目。详见[提取并提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie)。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
 
 **Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据匹配。宿主先按默认语言搜索，核对歌名、艺人、版本和时长。遇到中、日、韩文别名时，先用同一Spotify ID的本地化资料复核已有结果，仍无法确认再按相应语言搜索。最后尝试英语，跳过相同语言和关键词的重复搜索。优先匹配时差在1秒内的录音。时差超过1秒、最多3秒时，须额外核对发行日期和封面。搜索结果省略版本或合作艺人时，可用发行说明核对。两边分别列出组合和成员、Spotify只展示前10位艺人或乐队名相差冠词时，还要比对封面和双方提供的发行日期。成功的匹配在内存中缓存1小时。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
 

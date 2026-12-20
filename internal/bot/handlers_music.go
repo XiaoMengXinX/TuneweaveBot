@@ -129,7 +129,7 @@ func (a *App) handleDefault(ctx context.Context, tg *tgb.Bot, update *models.Upd
 	if a.captureToken(ctx, m) {
 		return
 	}
-	ref, ok := a.messageRef(ctx, m)
+	ref, ok := matchMessage(ctx, m, a.providers.MatchAutomatic)
 	if !ok {
 		return
 	}
@@ -162,11 +162,15 @@ func messageTexts(m *models.Message) []string {
 
 // messageRef 从消息中解析 provider 引用；普通文本不当作歌曲 ID，避免误触发
 func (a *App) messageRef(ctx context.Context, m *models.Message) (*provider.Ref, bool) {
+	return matchMessage(ctx, m, a.providers.Match)
+}
+
+func matchMessage(ctx context.Context, m *models.Message, match func(context.Context, string) (*provider.Ref, provider.Provider, bool)) (*provider.Ref, bool) {
 	for _, text := range messageTexts(m) {
 		if !provider.LooksLikeLink(text) {
 			continue
 		}
-		if ref, _, ok := a.providers.Match(ctx, text); ok {
+		if ref, _, ok := match(ctx, text); ok {
 			return ref, true
 		}
 	}

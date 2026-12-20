@@ -272,3 +272,32 @@ func TestRelease(t *testing.T) {
 		t.Fatalf("release = %+v, %v", out, err)
 	}
 }
+
+type musicOnly struct{ demo }
+
+func (musicOnly) MatchAutomatic(_ *pluginsdk.Context, text string) (*pluginsdk.Ref, error) {
+	if text == "demo:music" {
+		return &pluginsdk.Ref{ID: "music"}, nil
+	}
+	return nil, nil
+}
+
+func TestAutomaticMatch(t *testing.T) {
+	host := plugintest.New(t)
+	for _, tc := range []struct {
+		p                pluginsdk.Provider
+		mode, text, want string
+	}{
+		{demo{}, "auto", "demo:video", "video"},
+		{musicOnly{}, "auto", "demo:video", ""},
+		{musicOnly{}, "auto", "demo:music", "music"},
+		{musicOnly{}, "", "demo:video", "video"},
+	} {
+		pluginsdk.Register(pluginsdk.Plugin{Provider: tc.p})
+		var out struct{ Ref *pluginsdk.Ref }
+		err := host.Call("provider.match", map[string]string{"text": tc.text, "mode": tc.mode}, nil, &out)
+		if err != nil || (out.Ref != nil) != (tc.want != "") || out.Ref != nil && out.Ref.ID != tc.want {
+			t.Errorf("match %s %s = %v, %v", tc.mode, tc.text, out.Ref, err)
+		}
+	}
+}

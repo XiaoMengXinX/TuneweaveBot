@@ -23,10 +23,18 @@ func (a *ProviderAdapter) AuthFallback() string { return a.plugin.manifest.AuthF
 func (a *ProviderAdapter) LinkHosts() []string  { return a.plugin.manifest.LinkHosts }
 
 func (a *ProviderAdapter) Match(ctx context.Context, text string) (*provider.Ref, bool) {
+	return a.match(ctx, map[string]string{"text": text})
+}
+
+func (a *ProviderAdapter) MatchAutomatic(ctx context.Context, text string) (*provider.Ref, bool) {
+	return a.match(ctx, map[string]string{"text": text, "mode": "auto"})
+}
+
+func (a *ProviderAdapter) match(ctx context.Context, input map[string]string) (*provider.Ref, bool) {
 	var out struct {
 		Ref *provider.Ref `json:"ref"`
 	}
-	if err := a.plugin.call(ctx, "provider.match", map[string]string{"text": text}, nil, &out); err != nil {
+	if err := a.plugin.call(ctx, "provider.match", input, nil, &out); err != nil {
 		// 匹配失败与出错需要区分：出错时记录日志，否则会被当成"不是链接"而无从排查
 		a.plugin.runtime.log.WithField("plugin", a.plugin.manifest.Name).Warnf("provider.match 失败: %v", err)
 		return nil, false
