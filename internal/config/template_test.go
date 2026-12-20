@@ -14,9 +14,10 @@ import (
 
 func TestGenerateTemplate(t *testing.T) {
 	schemas := []plugin.PluginConfigSchema{{
-		Name:        "demo",
-		DisplayName: "示例",
-		HasAuth:     true,
+		Name:         "demo",
+		DisplayName:  "示例",
+		HasAuth:      true,
+		AuthRequired: true,
 		Fields: []plugin.ConfigField{
 			{Key: "token", Type: "string", Default: "", Secret: true, Comment: "访问凭据"},
 			{Key: "region", Type: "string", Default: "cn", Comment: "区域"},
@@ -53,6 +54,18 @@ func TestGenerateTemplate(t *testing.T) {
 	}
 	if sections["demo"]["auth_check"] != true || sections["demo"]["auth_notify"] != true {
 		t.Error("登录检测和提醒默认开启")
+	}
+}
+
+func TestGenerateTemplateOptionalAuthIsQuiet(t *testing.T) {
+	out := GenerateTemplate([]plugin.PluginConfigSchema{{
+		Name:         "guest",
+		DisplayName:  "访客平台",
+		HasAuth:      true,
+		AuthRequired: false,
+	}})
+	if !strings.Contains(string(out), "auth_check = true") || !strings.Contains(string(out), "auth_notify = false") {
+		t.Fatal("可匿名插件应默认保留检查并关闭提醒")
 	}
 }
 

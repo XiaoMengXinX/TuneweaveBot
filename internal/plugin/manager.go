@@ -308,10 +308,11 @@ type PluginInfo struct {
 
 // PluginConfigSchema 是一个插件声明的配置项集合，供生成/补全配置使用。
 type PluginConfigSchema struct {
-	Name        string
-	DisplayName string
-	HasAuth     bool
-	Fields      []ConfigField
+	Name         string
+	DisplayName  string
+	HasAuth      bool
+	AuthRequired bool
+	Fields       []ConfigField
 }
 
 // ConfigSchemas 按加载顺序返回各插件声明的配置项。
@@ -324,10 +325,11 @@ func (m *Manager) ConfigSchemas() []PluginConfigSchema {
 		}
 		section, _ := m.ConfigSection(name)
 		out = append(out, PluginConfigSchema{
-			Name:        section,
-			DisplayName: p.manifest.DisplayName,
-			HasAuth:     p.manifest.has("auth"),
-			Fields:      p.manifest.ConfigSchema,
+			Name:         section,
+			DisplayName:  p.manifest.DisplayName,
+			HasAuth:      p.manifest.has("auth"),
+			AuthRequired: p.manifest.AuthRequired,
+			Fields:       p.manifest.ConfigSchema,
 		})
 	}
 	return out

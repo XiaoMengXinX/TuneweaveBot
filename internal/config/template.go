@@ -51,7 +51,11 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 		b.WriteString("enabled = true # 是否加载该插件\n")
 		if s.HasAuth {
 			b.WriteString("auth_check = true # 启动时和每30分钟检查登录状态\n")
-			b.WriteString("auth_notify = true # 未登录时提醒管理员\n")
+			if s.AuthRequired {
+				b.WriteString("auth_notify = true # 未登录时提醒管理员\n")
+			} else {
+				b.WriteString("auth_notify = false # 可匿名使用，默认不提醒登录\n")
+			}
 		}
 		b.WriteString("proxy = \"\" # 该插件接口请求单独使用的代理（http/https/socks5/socks5h），留空沿用 [plugins] proxy\n")
 		for _, f := range s.Fields {

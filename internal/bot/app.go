@@ -119,7 +119,9 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	}
 	defer plugins.Close(context.Background())
 
-	completeMissingConfig(cfg, cfgPath, plugins.ConfigSchemas(), log)
+	schemas := plugins.ConfigSchemas()
+	completeMissingConfig(cfg, cfgPath, schemas, log)
+	applyOptionalAuthDefaults(cfg, schemas)
 
 	a := &App{
 		generation:   uint64(time.Now().UnixMicro()),
