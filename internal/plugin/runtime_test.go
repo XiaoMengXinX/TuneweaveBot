@@ -150,3 +150,35 @@ func TestProxiedHTTPClient(t *testing.T) {
 		t.Errorf("proxied = %q", proxied)
 	}
 }
+
+// 全局代理在本机时，插件请求经代理发出；绕过代理的直连仍拒绝内网地址。
+func TestPluginHTTPClientLocalProxy(t *testing.T) {
+	var proxied string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = r.URL.String()
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &http.Client{Transport: &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
+		if req.URL.Hostname() == "127.0.0.1" {
+			return nil, nil
+		}
+		return u, nil
+	}}}
+	client := pluginHTTPClient(base, false)
+	resp, err := client.Get("http://api.example.com/song")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if proxied != "http://api.example.com/song" {
+		t.Errorf("proxied = %q", proxied)
+	}
+	if resp, err := client.Get(proxy.URL); err == nil {
+		resp.Body.Close()
+		t.Error("直连内网地址应被拒绝")
+	}
+}

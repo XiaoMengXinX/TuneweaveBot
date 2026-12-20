@@ -60,25 +60,26 @@ var downloadTransport = &http.Transport{
 	MaxIdleConnsPerHost:   partCount,
 }
 
-// 走环境代理时拨号目标是管理员配置的代理。每次重定向都重新判断代理和NO_PROXY。
-type publicTransport struct{ direct, proxied *http.Transport }
+// ProxySplit 按每个请求是否走代理选择传输：走代理时拨号目标是管理员配置的代理，
+// 用 Proxied；直连（含 NO_PROXY 命中）用 Direct。每次重定向都重新判断。
+type ProxySplit struct{ Direct, Proxied *http.Transport }
 
-func (t publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	proxy, err := t.proxied.Proxy(req)
+func (t ProxySplit) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxy, err := t.Proxied.Proxy(req)
 	if err != nil {
 		return nil, err
 	}
 	if proxy != nil {
-		return t.proxied.RoundTrip(req)
+		return t.Proxied.RoundTrip(req)
 	}
-	return t.direct.RoundTrip(req)
+	return t.Direct.RoundTrip(req)
 }
 
-var publicDownloadTransport = func() publicTransport {
+var publicDownloadTransport = func() ProxySplit {
 	t := downloadTransport.Clone()
 	t.Proxy = nil
 	t.DialContext = NetworkDialer(false)
-	return publicTransport{direct: t, proxied: downloadTransport}
+	return ProxySplit{Direct: t, Proxied: downloadTransport}
 }()
 
 func (dl *Downloader) transport() http.RoundTripper {

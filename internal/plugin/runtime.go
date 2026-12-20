@@ -125,15 +125,23 @@ func (r *Runtime) newEngine(ctx context.Context, memoryMB int) (wazero.Runtime, 
 	return engine, nil
 }
 
+// pluginHTTPClient 沿用 [plugins] proxy 或环境代理。请求经代理发出时宿主只连接代理，
+// 代理可以在本机或内网；直连时在拨号处拒绝内网地址。
 func pluginHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
-	transport := pluginTransport(fetch.NetworkDialer(allowPrivate))
-	transport.Proxy = http.ProxyFromEnvironment
+	proxy := http.ProxyFromEnvironment
 	if base != nil {
 		if t, ok := base.Transport.(*http.Transport); ok {
-			transport.Proxy = t.Proxy
+			proxy = t.Proxy
 		}
 	}
-	return hostCallClient(transport)
+	if allowPrivate || proxy == nil {
+		transport := pluginTransport(fetch.NetworkDialer(allowPrivate))
+		transport.Proxy = proxy
+		return hostCallClient(transport)
+	}
+	proxied := pluginTransport((&net.Dialer{Timeout: 30 * time.Second}).DialContext)
+	proxied.Proxy = proxy
+	return hostCallClient(fetch.ProxySplit{Direct: pluginTransport(fetch.NetworkDialer(false)), Proxied: proxied})
 }
 
 // proxiedHTTPClient 让请求全部经运维配置的代理发出。此时宿主只与代理建立连接，
@@ -156,7 +164,7 @@ func pluginTransport(dial func(context.Context, string, string) (net.Conn, error
 	}
 }
 
-func hostCallClient(transport *http.Transport) *http.Client {
+func hostCallClient(transport http.RoundTripper) *http.Client {
 	return &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {

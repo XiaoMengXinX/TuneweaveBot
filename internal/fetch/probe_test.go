@@ -74,7 +74,7 @@ func TestPublicTransportUsesLocalProxy(t *testing.T) {
 	proxied := downloadTransport.Clone()
 	proxied.Proxy = http.ProxyURL(u)
 	defer proxied.CloseIdleConnections()
-	transport := publicTransport{direct: publicDownloadTransport.direct, proxied: proxied}
+	transport := ProxySplit{Direct: publicDownloadTransport.Direct, Proxied: proxied}
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://media.example.org/audio", nil)
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
