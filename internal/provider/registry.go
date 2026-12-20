@@ -84,7 +84,7 @@ func (r *Registry) MatchAutomatic(ctx context.Context, text string) (*Ref, Provi
 }
 
 func (r *Registry) match(ctx context.Context, text string, automatic bool) (*Ref, Provider, bool) {
-	if ref, p, ok := r.matchExplicit(ctx, text); ok {
+	if ref, p, ok := r.matchExplicit(ctx, text, automatic); ok {
 		return ref, p, true
 	}
 	// 默认 provider 优先，其余保持注册顺序
@@ -147,7 +147,9 @@ func mayMatch(p Provider, text string) bool {
 	return false
 }
 
-func (r *Registry) matchExplicit(ctx context.Context, text string) (*Ref, Provider, bool) {
+// matchExplicit 识别 provider:id。聊天消息里以来源名加冒号开头的文本未必是点歌，
+// automatic 时只接受插件认可的 ID。
+func (r *Registry) matchExplicit(ctx context.Context, text string, automatic bool) (*Ref, Provider, bool) {
 	text = strings.TrimSpace(text)
 	name, id, ok := strings.Cut(text, ":")
 	if !ok || name == "" || id == "" {
@@ -161,6 +163,9 @@ func (r *Registry) matchExplicit(ctx context.Context, text string) (*Ref, Provid
 	// 插件可识别带前缀的别名并标记需要归一的 ID。
 	if ref, ok := r.MatchProvider(ctx, p.Name(), text); ok {
 		return ref, p, true
+	}
+	if automatic {
+		return nil, nil, false
 	}
 	return &Ref{Provider: p.Name(), ID: id}, p, true
 }

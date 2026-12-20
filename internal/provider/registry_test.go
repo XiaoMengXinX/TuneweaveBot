@@ -276,3 +276,16 @@ func TestEmptyRegistry(t *testing.T) {
 		t.Errorf("指定未安装来源的搜索 = %v, want ErrNotFound", err)
 	}
 }
+
+// 聊天消息里的 "来源:文本" 只有插件认可时才算点歌，命令中仍可直接写 来源:ID。
+func TestAutomaticExplicitRef(t *testing.T) {
+	a := &fakeProvider{name: "a", code: "aa", prefix: "song-"}
+	r := newTestRegistry(t, "a", a)
+	ctx := context.Background()
+	if ref, _, ok := r.Match(ctx, "aa:someone@example.com"); !ok || ref.ID != "someone@example.com" {
+		t.Fatalf("命令应接受 来源:ID: %+v %v", ref, ok)
+	}
+	if ref, _, ok := r.MatchAutomatic(ctx, "aa:someone@example.com"); ok {
+		t.Fatalf("聊天消息不应命中: %+v", ref)
+	}
+}
