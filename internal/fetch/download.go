@@ -167,8 +167,8 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 		return ErrTooLarge
 	}
 	err := t.transfer(ctx, info, attempt, progress)
-	if err == errRangeIgnored {
-		// 服务端忽略 Range 或 If-Range 版本不符，分片全部退出后重新读取整个文件。
+	if err == errRangeIgnored || (info.multi && err == errForbidden) {
+		// 有些 CDN 允许读取文件头，却拒绝后续分片。等分片全部退出再从头下载。
 		t.rangeRejected = true
 		info.multi = false
 		err = t.transfer(ctx, info, attempt, progress)
@@ -283,6 +283,9 @@ func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64
 	defer resp.Body.Close()
 	if end != 0 && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
 		return errRangeIgnored
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return errForbidden
 	}
 	if resp.StatusCode != want {
 		return fmt.Errorf("unexpected HTTP status: %s", resp.Status)

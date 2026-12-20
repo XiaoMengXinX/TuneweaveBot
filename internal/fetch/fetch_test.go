@@ -530,10 +530,20 @@ func TestDownloadSizeLimit(t *testing.T) {
 }
 
 func TestDownloadRangeResponse(t *testing.T) {
-	for _, mode := range []string{"ignored", "missing Content-Range"} {
+	for _, mode := range []string{"ignored", "forbidden later range", "missing Content-Range"} {
 		t.Run(mode, func(t *testing.T) {
 			const data = "0123456789abcdef"
+			var rejected atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "forbidden later range" {
+					if r.Header.Get("Range") == "bytes=12-15" {
+						rejected.Store(true)
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					http.ServeContent(w, r, "song", time.Time{}, strings.NewReader(data))
+					return
+				}
 				if r.Header.Get("Range") != "" && mode == "missing Content-Range" {
 					w.WriteHeader(http.StatusPartialContent)
 					_, _ = w.Write([]byte("xxxx"))
@@ -547,7 +557,10 @@ func TestDownloadRangeResponse(t *testing.T) {
 			req := Request{FileName: "song", URL: srv.URL, Policy: Policy{ForceMultiThread: true}}
 			err := New(dir, time.Second, 0, true).DownloadMusic(t.Context(), req, nil)
 			got, readErr := os.ReadFile(filepath.Join(dir, "song"))
-			if mode == "ignored" {
+			if mode == "forbidden later range" && !rejected.Load() {
+				t.Fatal("last range was not requested")
+			}
+			if mode != "missing Content-Range" {
 				if err != nil || string(got) != data {
 					t.Fatalf("single stream fallback: %q, %v", got, err)
 				}

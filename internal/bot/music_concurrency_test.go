@@ -110,6 +110,89 @@ func TestConcurrentMusic(t *testing.T) {
 	}
 }
 
+func TestMusicRefreshOnForbidden(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		retries      int
+		statuses     []int
+		wantResolves int
+	}{
+		{"new URL", 3, []int{403, 200}, 2},
+		{"still forbidden", 3, []int{403, 403}, 2},
+		{"retries disabled", 0, []int{403}, 1},
+		{"last attempt forbidden", 1, []int{500, 403}, 1},
+		{"refresh consumes retry", 2, []int{403, 500, 500}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets, uploads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch filepath.Base(r.URL.Path) {
+				case "denied", "fresh":
+					if r.Method == http.MethodHead {
+						return
+					}
+					i := int(gets.Add(1)) - 1
+					if i >= len(tc.statuses) {
+						t.Error("unexpected extra download")
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					if status := tc.statuses[i]; status != http.StatusOK {
+						w.WriteHeader(status)
+						return
+					}
+					_, _ = w.Write(guestTestAudio())
+				case "sendAudio":
+					uploads.Add(1)
+					_, _ = io.WriteString(w, `{"ok":true,"result":{"audio":{"file_id":"uploaded"}}}`)
+				default:
+					_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+				}
+			}))
+			defer srv.Close()
+			tg, err := tgb.New("1:test", tgb.WithServerURL(srv.URL), tgb.WithSkipGetMe())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := newTestApp(tg)
+			a.cfg.Bot.APIURL = srv.URL
+			a.cfg.Plugins.AllowPrivateNetworks = true
+			a.cfg.Download.Retries = tc.retries
+			a.cacheDir = t.TempDir()
+			a.dl = fetch.New(a.cacheDir, time.Second, tc.retries, true)
+			a.store, err = store.Open(":memory:", logger.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.store.Close()
+			p := newFakeProvider()
+			resolves := 0
+			p.resolveFn = func(ctx context.Context, ref provider.Ref) (*provider.Track, error) {
+				resolves++
+				path := "/denied"
+				if resolves == 2 {
+					path = "/fresh"
+				}
+				return &provider.Track{Ref: ref, Title: path[1:], Ext: "mp3", AudioURL: srv.URL + path}, nil
+			}
+			setTestProvider(t, a, p)
+			a.auth.SetAvailable(p.Name(), true)
+			ref := provider.Ref{Provider: p.Name(), ID: "1"}
+			song, _, err := a.downloadOnce(t.Context(), ref, ref, musicDelivery{chatID: 1, status: func(string) error { return nil }})
+			if tc.statuses[len(tc.statuses)-1] == http.StatusOK {
+				if err != nil || song.SongName != "fresh" || song.FileID != "uploaded" || uploads.Load() != 1 {
+					t.Fatalf("refresh: %v, song=%s, uploads=%d", err, song.SongName, uploads.Load())
+				}
+			} else if err == nil || uploads.Load() != 0 {
+				t.Fatalf("denied: %v, uploads=%d", err, uploads.Load())
+			}
+			if resolves != tc.wantResolves || int(gets.Load()) != len(tc.statuses) {
+				t.Fatalf("resolves=%d, media requests=%d", resolves, gets.Load())
+			}
+		})
+	}
+}
+
 func TestOversizeBeforeDownload(t *testing.T) {
 	tg, rec := newTestBot(t)
 	a := newTestApp(tg)

@@ -13,7 +13,11 @@ import (
 	"time"
 )
 
-var ErrTooLarge = errors.New("下载文件过大")
+var (
+	ErrTooLarge   = errors.New("下载文件过大")
+	ErrRefreshURL = errors.New("音频直链返回 HTTP 403，需要重新解析")
+	errForbidden  = errors.New("unexpected HTTP status: 403 Forbidden")
+)
 
 // Policy 是 provider 提供的下载策略，零值表示使用下载器默认行为。
 type Policy struct {
@@ -29,6 +33,13 @@ type Request struct {
 	MaxBytes int64  // 0 表示不限制
 	Headers  map[string]string
 	Policy   Policy
+	Refresh  *URLRefresh
+}
+
+// URLRefresh 允许同一首歌在直链返回 403 且还有重试次数时重新解析一次。
+// 收到 ErrRefreshURL 后，使用同一个 URLRefresh 下载新直链。
+type URLRefresh struct {
+	used int
 }
 
 type Progress struct {
@@ -167,9 +178,20 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 		forceMulti: req.Policy.ForceMultiThread,
 		maxBytes:   req.MaxBytes,
 	}
-	for attempt := 1; ; attempt++ {
+	attempt := 1
+	if req.Refresh != nil {
+		attempt += req.Refresh.used
+	}
+	for ; ; attempt++ {
 		err = task.attempt(ctx, dl.timeout, attempt, progress)
 		if err == nil || err == ErrTooLarge || ctx.Err() != nil || attempt > retries {
+			break
+		}
+		if err == errForbidden && req.Refresh != nil {
+			if req.Refresh.used == 0 {
+				req.Refresh.used = attempt
+				err = ErrRefreshURL
+			}
 			break
 		}
 	}
