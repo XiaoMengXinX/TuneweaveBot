@@ -238,7 +238,12 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 ## 📖 说明
 
-**登录**由管理员在私聊或面板操作。网易云音乐、QQ音乐和YouTube Music可匿名使用，歌曲和音质受平台权限限制。Spotify未登录时可使用下方的备用音源。已缓存歌曲仍可发送。
+**登录**由管理员在私聊或面板操作。网易云音乐和QQ音乐推荐扫码登录。
+
+- 网易云音乐：私聊发送 `/login netease`，用网易云音乐App扫码，3分钟内确认。
+- QQ音乐：私聊发送 `/login qq`，用手机QQ扫码，2分钟内确认。
+
+网易云音乐、QQ音乐和YouTube Music都支持访客模式，可播放的歌曲和音质取决于平台权限。Spotify未登录时可使用下方的备用音源。已缓存歌曲仍可发送。
 
 网易云音乐、QQ音乐、Spotify和YouTube Music的登录凭据保存在SQLite的插件KV中。登录和续期只更新数据库。请限制数据库和备份的访问权限，使用Docker时持久化挂载数据目录。Telegram Bot Token仍可通过 `TUNEWEAVE_BOT_TOKEN` 或 `[bot] token` 设置。
 
@@ -253,9 +258,9 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 宿主优先使用插件配置段里的`auth_notify`。省略时采用插件声明的默认值，插件也未声明时开启提醒。YouTube Music从插件v1.5.0起默认关闭提醒，需要支持该字段的宿主。旧版插件省略该字段时，宿主默认开启提醒。`gen-config`会把当前默认值写入模板。要跟随插件更新后的默认值，删除对应的`auth_notify`行并执行`/reload`。
 
-**QQ音乐**支持 `/login qq` 扫码和 `/login qq token` 提交Cookie。扫码请在2分钟内用手机QQ确认。默认音质为 `hires`，按可用权限逐档降低。启用 `auto_renew` 后，插件在定时检查时尝试用完整的QQ授权信息续期，续期结果保存在插件KV。请保护配置文件与数据库。
+**QQ音乐**也支持通过 `/login qq token` 提交Cookie。默认音质为 `hires`，按可用权限逐档降低。插件从 `v1.1.0` 起默认开启 `auto_renew`，已有的 `auto_renew = false` 仍然生效。登录检查时，若凭据创建已超过20小时且未满24小时，插件会用现有授权字段尝试续期。缺少创建时间时只检查登录状态。新凭据验证通过后才会替换原凭据。
 
-**YouTube Music**支持访客搜索和公开音频上传。管理员可在私聊发送 `/login ytm token`，也可在面板选择凭据登录，或粘贴单行Cookie及Netscape格式的cookies.txt文本；只提交YouTube相关条目，插件确认账号已登录后才替换原凭据。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
+**YouTube Music**支持访客搜索和公开音频上传。需要登录时，管理员可私聊发送 `/login ytm token` 或在面板选择凭据登录，按提示粘贴单行Cookie或Netscape格式的YouTube条目。详见[提取并提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie)。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
 
 **Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据匹配。宿主先按默认语言搜索，核对歌名、艺人、版本和时长。遇到中、日、韩文别名时，先用同一Spotify ID的本地化资料复核已有结果，仍无法确认再按相应语言搜索。搜索时长略有偏差时，用同一videoId的播放器时长复核，最终时差最多1秒。搜索结果省略版本或合作艺人时，可用发行说明核对。Spotify只展示前10位艺人或乐队名相差冠词时，还要比对封面和双方提供的发行日期。成功的匹配在内存中缓存1小时。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
 
