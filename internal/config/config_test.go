@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 )
 
 func writeTemp(t *testing.T, content string) string {
@@ -483,7 +485,7 @@ enabled = false
 	}
 	p := cfg.Plugins
 	netease := p.Settings["netease"]
-	if netease.Disabled || !netease.SkipAuthCheck || netease.MuteAuthNotify || netease.Instances != 2 || netease.Proxy == nil || netease.Proxy.String() != "socks5://127.0.0.1:1080" {
+	if netease.Disabled || !netease.SkipAuthCheck || netease.AuthNotify == nil || !*netease.AuthNotify || netease.Instances != 2 || netease.Proxy == nil || netease.Proxy.String() != "socks5://127.0.0.1:1080" {
 		t.Errorf("netease settings = %+v", netease)
 	}
 	if !p.Settings["qq"].Disabled {
@@ -505,6 +507,49 @@ enabled = false
 	}
 	if got := p.Config["netease"]["music_u"]; got != "COOKIE" {
 		t.Errorf("netease music_u = %v, want COOKIE", got)
+	}
+}
+
+func TestLoadAuthNotify(t *testing.T) {
+	path := writeTemp(t, `[bot]
+token = "test"
+[plugins.on]
+auth_notify = true
+[plugins.off]
+auth_notify = false
+[plugins.inherit]
+auth_check = false
+`)
+	load := func(declared bool) PluginsConfig {
+		t.Helper()
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Plugins.ApplyAuthDefaults([]plugin.PluginConfigSchema{
+			{Name: "on", HasAuth: true, AuthNotify: new(false)},
+			{Name: "off", HasAuth: true, AuthNotify: new(true)},
+			{Name: "inherit", HasAuth: true, AuthNotify: &declared},
+			{Name: "missing", HasAuth: true, AuthNotify: new(false)},
+			{Name: "legacy", HasAuth: true},
+		})
+		return cfg.Plugins
+	}
+	p := load(false)
+	for name, want := range map[string]bool{"on": true, "off": false, "inherit": false, "missing": false, "legacy": true} {
+		settings, ok := p.Settings[name]
+		if !ok || settings.AuthNotifyEnabled() != want {
+			t.Errorf("[plugins.%s] auth_notify 应为 %t", name, want)
+		}
+		if _, ok := p.Config[name]["auth_notify"]; ok {
+			t.Errorf("[plugins.%s] auth_notify 不应传给插件", name)
+		}
+	}
+	if !p.Settings["inherit"].SkipAuthCheck {
+		t.Error("插件声明覆盖了 auth_check")
+	}
+	if !load(true).Settings["inherit"].AuthNotifyEnabled() {
+		t.Error("未配置 auth_notify 时，重载应采用插件的新声明")
 	}
 }
 

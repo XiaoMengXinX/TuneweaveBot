@@ -34,7 +34,7 @@ update_cron = "0 4 * * *"        # 自动检查插件更新的 cron 表达式（
 [plugins.netease]
 enabled = true                   # 是否加载该插件；也可在面板的插件页切换
 auth_check = true                # 启动时和每30分钟检查登录状态
-auth_notify = true               # 确认未登录时通知管理员，之后每2小时提醒一次
+auth_notify = true               # 确认未登录时通知管理员，之后每2小时提醒一次。省略时采用插件默认值，插件未声明时开启
 proxy = ""                       # 该插件接口请求（含扫码登录、识曲）单独使用的代理，格式同上，留空沿用 [plugins] proxy
 music_u = ""                     # 优先复用插件KV中的凭据；未登录可匿名使用或发送 /login 登录
 level = "hires"                  # 优先音质: standard/higher/lossless/hires/jyeffect(高清环绕声)/sky(沉浸环绕声)/jymaster(超清母带)，账号无权限时自动降级

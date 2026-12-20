@@ -89,6 +89,21 @@ func TestManifestDerivesCapabilities(t *testing.T) {
 	}
 }
 
+func TestManifestAuthNotify(t *testing.T) {
+	host := plugintest.New(t)
+	for _, notify := range []*bool{nil, new(false), new(true)} {
+		pluginsdk.Register(pluginsdk.Plugin{Manifest: pluginsdk.Manifest{Name: "demo", AuthNotify: notify}})
+		var manifest map[string]any
+		if err := host.Call("manifest", nil, nil, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		got, present := manifest["auth_notify"]
+		if present != (notify != nil) || present && got != *notify {
+			t.Errorf("unexpected auth_notify: %v (present=%t)", got, present)
+		}
+	}
+}
+
 func TestInitReadsConfigAndWritesKV(t *testing.T) {
 	register()
 	host := plugintest.New(t)

@@ -7,9 +7,11 @@ import (
 )
 
 type envelope struct {
-	ABI     int    `json:"abi"`
-	Action  string `json:"action"`
-	Payload any    `json:"payload,omitempty"`
+	KVBatch    bool   `json:"kv_batch,omitempty"`
+	MediaProbe bool   `json:"media_probe,omitempty"`
+	ABI        int    `json:"abi"`
+	Action     string `json:"action"`
+	Payload    any    `json:"payload,omitempty"`
 }
 
 type response struct {

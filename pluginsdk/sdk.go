@@ -142,9 +142,11 @@ var registered *Plugin
 func Register(p Plugin) { registered = &p }
 
 type request struct {
-	ABI     int             `json:"abi"`
-	Action  string          `json:"action"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	KVBatch    bool            `json:"kv_batch,omitempty"`
+	MediaProbe bool            `json:"media_probe,omitempty"`
+	ABI        int             `json:"abi"`
+	Action     string          `json:"action"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
 }
 
 type response struct {
@@ -174,7 +176,7 @@ func handle(input, blob []byte) (out []byte) {
 	if registered == nil {
 		return failure(CodeInternal, "plugin not registered")
 	}
-	data, err := registered.dispatch(req.Action, req.Payload, blob)
+	data, err := registered.dispatch(&Context{CanProbeMedia: req.MediaProbe && len(registered.Manifest.MediaProbeHosts) != 0, CanBatchKV: req.KVBatch}, req.Action, req.Payload, blob)
 	if err != nil {
 		if pluginErr, ok := errors.AsType[*Error](err); ok {
 			return failure(pluginErr.Code, pluginErr.Message)
@@ -195,7 +197,7 @@ func failure(code, message string) []byte {
 
 type empty struct{}
 
-func (p *Plugin) dispatch(action string, payload, blob []byte) (any, error) {
+func (p *Plugin) dispatch(c *Context, action string, payload, blob []byte) (any, error) {
 	var in struct {
 		Text       string `json:"text"`
 		Ref        Ref    `json:"ref"`
@@ -214,8 +216,6 @@ func (p *Plugin) dispatch(action string, payload, blob []byte) (any, error) {
 			return nil, Fail(CodeInvalidRequest, err.Error())
 		}
 	}
-	c := &Context{}
-
 	switch action {
 	case "manifest":
 		return p.manifest(), nil

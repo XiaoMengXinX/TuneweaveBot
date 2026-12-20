@@ -35,7 +35,7 @@ func (a *App) apiStatus(r *http.Request, user webapp.User) (any, error) {
 	}
 	providers := []providerStatus{}
 	for _, p := range a.providerDTOs() {
-		providers = append(providers, providerStatus{providerDTO: p, Auth: a.auth.State(p.Name), AuthNotify: !a.pluginSettings(a.pluginSection(p.Name)).MuteAuthNotify})
+		providers = append(providers, providerStatus{providerDTO: p, Auth: a.auth.State(p.Name), AuthNotify: a.pluginSettings(a.pluginSection(p.Name)).AuthNotifyEnabled()})
 	}
 	total, size, err := a.cacheTotals()
 	if err != nil {
@@ -326,7 +326,7 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 		if info.Enabled && dto.Auth != "none" {
 			settings := a.pluginSettings(a.pluginSection(info.Name))
 			dto.AuthCheck = !settings.SkipAuthCheck
-			dto.AuthNotify = !settings.MuteAuthNotify
+			dto.AuthNotify = settings.AuthNotifyEnabled()
 		}
 		plugins = append(plugins, dto)
 	}
@@ -573,8 +573,11 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 		}
 		host := a.pluginSettings(name)
 		section.Items = append(section.Items, newConfigItem("enabled", !host.Disabled, false))
-		if hasAuth[name] || host.SkipAuthCheck || host.MuteAuthNotify {
-			section.Items = append(section.Items, newConfigItem("auth_check", !host.SkipAuthCheck, false), newConfigItem("auth_notify", !host.MuteAuthNotify, false))
+		if hasAuth[name] || host.SkipAuthCheck {
+			section.Items = append(section.Items, newConfigItem("auth_check", !host.SkipAuthCheck, false))
+		}
+		if hasAuth[name] || host.AuthNotify != nil {
+			section.Items = append(section.Items, newConfigItem("auth_notify", host.AuthNotifyEnabled(), false))
 		}
 		if host.Instances > 0 {
 			section.Items = append(section.Items, newConfigItem("instances", host.Instances, false))

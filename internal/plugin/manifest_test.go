@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 )
@@ -13,6 +14,36 @@ func validManifest() Manifest {
 		ABI:          ABI,
 		Code:         "dm",
 		Capabilities: []string{"provider"},
+	}
+}
+
+func TestManifestAuthNotify(t *testing.T) {
+	for _, tt := range []struct {
+		fields string
+		want   *bool
+	}{
+		{`"auth_required":false`, nil},
+		{`"auth_required":true,"auth_notify":false`, new(false)},
+		{`"auth_required":false,"auth_notify":true`, new(true)},
+	} {
+		var m Manifest
+		if err := json.Unmarshal([]byte(`{"abi":2,"name":"demo","display_name":"Demo","code":"dm","capabilities":["auth"],`+tt.fields+`}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.validate(); err != nil {
+			t.Fatal(err)
+		}
+		manager := Manager{order: []string{"demo"}, plugins: map[string]*Plugin{
+			"demo": {manifest: m, path: "custom.wasm.gz"},
+		}}
+		schemas := manager.ConfigSchemas()
+		if len(schemas) != 1 || schemas[0].Name != "custom" || !schemas[0].HasAuth {
+			t.Fatalf("unexpected schemas: %+v", schemas)
+		}
+		got := schemas[0].AuthNotify
+		if (got == nil) != (tt.want == nil) || got != nil && *got != *tt.want {
+			t.Errorf("auth_notify 与声明不符: %s", tt.fields)
+		}
 	}
 }
 

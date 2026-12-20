@@ -17,6 +17,7 @@ import (
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/auth"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
@@ -56,13 +57,30 @@ func TestGuestLoginAlerts(t *testing.T) {
 		a.pollCtx, a.reload = context.WithCancelCause(t.Context())
 		defer a.reload(nil)
 		a.cfgPath = filepath.Join(t.TempDir(), "config.toml")
-		if err := os.WriteFile(a.cfgPath, []byte("[plugins.guest]\n"), 0600); err != nil {
+		const settings = `[bot]
+token = "1:test"
+admin = [42]
+[plugins.guest]
+auth_notify = true
+[plugins.off]
+auth_check = false
+`
+		if err := os.WriteFile(a.cfgPath, []byte(settings), 0600); err != nil {
 			t.Fatal(err)
 		}
+		load := func(defaultNotify bool) *config.Config {
+			t.Helper()
+			cfg, err := config.Load(a.cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Plugins.ApplyAuthDefaults([]plugin.PluginConfigSchema{{Name: "guest", HasAuth: true, AuthNotify: &defaultNotify}})
+			return cfg
+		}
+		a.cfg = load(false)
 		p := &monitoredGuest{fakeAuthenticator: fakeAuthenticator{name: "guest"}}
 		off := &monitoredGuest{fakeAuthenticator: fakeAuthenticator{name: "off"}}
 		a.auth = auth.New(p, off)
-		a.cfg.Plugins.Settings["off"] = config.PluginSettings{SkipAuthCheck: true}
 		a.checkCredentials(a.pollCtx)
 		if off.checks.Load() != 0 || a.auth.State("off") != "unknown" || !a.auth.CanDownload("guest") || a.auth.State("guest") != "guest" {
 			t.Fatal("unexpected startup state")
@@ -87,6 +105,9 @@ func TestGuestLoginAlerts(t *testing.T) {
 			a.inflight.Wait()
 		}
 		set(`{"key":"auth_notify","enabled":false}`)
+		if load(true).Plugins.Settings["guest"].AuthNotifyEnabled() {
+			t.Fatal("重载后应保留面板关闭的提醒")
+		}
 		time.Sleep(cookieWarnInterval)
 		synctest.Wait()
 		if len(rec.messages) != 2 || p.checks.Load() != 9 {
@@ -99,6 +120,9 @@ func TestGuestLoginAlerts(t *testing.T) {
 			t.Fatal("disabled check still ran")
 		}
 		set(`{"key":"auth_notify","enabled":true}`)
+		if !load(false).Plugins.Settings["guest"].AuthNotifyEnabled() {
+			t.Fatal("重载后应保留面板开启的提醒")
+		}
 		if len(rec.messages) != 3 || p.checks.Load() != 9 {
 			t.Fatal("alert did not use known login state")
 		}
@@ -128,7 +152,7 @@ func TestLoginSupersedesPendingCheck(t *testing.T) {
 	a := newTestApp(nil)
 	p := delayedStatus{fakeAuthenticator{name: fakeProviderName}, make(chan struct{}), make(chan struct{})}
 	a.auth = auth.New(p)
-	a.cfg.Plugins.Settings[p.name] = config.PluginSettings{MuteAuthNotify: true}
+	a.cfg.Plugins.Settings[p.name] = config.PluginSettings{AuthNotify: new(false)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -149,7 +173,7 @@ func TestLoginSupersedesPendingSearch(t *testing.T) {
 	a := newTestApp(nil)
 	p := newFakeProvider()
 	setTestProvider(t, a, p)
-	a.cfg.Plugins.Settings[p.Name()] = config.PluginSettings{MuteAuthNotify: true}
+	a.cfg.Plugins.Settings[p.Name()] = config.PluginSettings{AuthNotify: new(false)}
 	p.searchFn = func(ctx context.Context, _ string, _, _ int) ([]provider.TrackSummary, int, error) {
 		a.setLoginStatus(ctx, p.Name(), true, 0)
 		return nil, 0, provider.ErrAuthRequired

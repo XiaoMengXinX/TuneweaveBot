@@ -149,27 +149,12 @@ func TestDownloadMusicFallsBackToRangeWhenHeadIsForbidden(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("Range") == "bytes=0-0" {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(data)))
-			w.Header().Set("Content-Length", "1")
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write([]byte(data[:1]))
-			return
-		}
-		rangeHeader := r.Header.Get("Range")
-		if rangeHeader == "" {
+		if r.Header.Get("Range") == "" {
 			t.Error("download should retain Range after HEAD fallback")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		var start, end int
-		if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end); err != nil {
-			t.Fatal(err)
-		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
-		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write([]byte(data[start : end+1]))
+		http.ServeContent(w, r, "song.mp3", time.Time{}, strings.NewReader(data))
 	}))
 	defer srv.Close()
 
@@ -181,6 +166,81 @@ func TestDownloadMusicFallsBackToRangeWhenHeadIsForbidden(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dir, "song"))
 	if err != nil || string(got) != data {
 		t.Fatalf("downloaded content = %q, err = %v", got, err)
+	}
+}
+
+func TestDownloadMusicUnknownRangeTotal(t *testing.T) {
+	const data = "complete song"
+	for _, tc := range []struct {
+		name   string
+		ranges []string
+		body   string
+	}{
+		{"unknown", []string{"bytes 0-0/*"}, "a"},
+		{"missing", nil, "a"},
+		{"conflicting", []string{"bytes 0-0/42", "bytes 0-0/43"}, "a"},
+		{"wrong unit", []string{"items 0-0/42"}, "a"},
+		{"wrong start", []string{"bytes 1-1/42"}, "a"},
+		{"wrong end", []string{"bytes 0-1/42"}, "a"},
+		{"unsatisfied", []string{"bytes */42"}, "a"},
+		{"signed total", []string{"bytes 0-0/+42"}, "a"},
+		{"overflow", []string{"bytes 0-0/9223372036854775808"}, "a"},
+		{"length mismatch", []string{"bytes 0-0/42"}, "ab"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				w.Header().Set("ETag", `"v1"`)
+				switch r.Header.Get("Range") {
+				case "bytes=0-0":
+					probes.Add(1)
+					for _, value := range tc.ranges {
+						w.Header().Add("Content-Range", value)
+					}
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write([]byte(tc.body))
+				case "":
+					_, _ = w.Write([]byte(data))
+				default:
+					t.Errorf("unexpected Range: %q", r.Header.Get("Range"))
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			req := Request{URL: srv.URL, FileName: "song", MaxBytes: int64(len(data))}
+			if err := New(dir, time.Second, 0, true).DownloadMusic(t.Context(), req, nil); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, req.FileName))
+			if probes.Load() != 1 || err != nil || string(got) != data {
+				t.Fatalf("probes = %d, content = %q, err = %v", probes.Load(), got, err)
+			}
+		})
+	}
+}
+
+func TestDownloadMusicIgnoredRangeProbeSizeLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		if r.Header.Get("Range") != "bytes=0-0" {
+			t.Error("oversized response should stop the download at the probe")
+		}
+		_, _ = w.Write([]byte("complete song"))
+	}))
+	defer srv.Close()
+
+	req := Request{URL: srv.URL, FileName: "song", MaxBytes: 4}
+	if err := New(t.TempDir(), time.Second, 0, true).DownloadMusic(t.Context(), req, nil); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("expected ErrTooLarge, got %v", err)
 	}
 }
 

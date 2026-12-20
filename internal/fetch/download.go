@@ -71,29 +71,38 @@ func (t *downloadTask) probeRange(ctx context.Context) fileInfo {
 		return fileInfo{}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return fileInfo{}
-	}
-	size := max(resp.ContentLength, 0)
-	if resp.StatusCode == http.StatusPartialContent {
-		if total, ok := rangeTotal(resp.Header.Get("Content-Range")); ok {
-			size = total
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return fileInfo{size: max(resp.ContentLength, 0), validator: responseValidator(resp)}
+	case http.StatusPartialContent:
+		// Content-Length 只描述探测片段，文件总长由 Content-Range 给出。
+		size, ok := probeTotal(resp, 1)
+		if !ok {
+			return fileInfo{}
 		}
-	}
-	return fileInfo{
-		size:      size,
-		multi:     resp.StatusCode == http.StatusPartialContent && size >= partCount,
-		validator: responseValidator(resp),
+		return fileInfo{size: size, multi: size >= partCount, validator: responseValidator(resp)}
+	default:
+		return fileInfo{}
 	}
 }
 
-func rangeTotal(value string) (int64, bool) {
-	_, total, ok := strings.Cut(value, "/")
-	if !ok || total == "" || total == "*" {
+func probeTotal(resp *http.Response, length int64) (int64, bool) {
+	values := resp.Header.Values("Content-Range")
+	if len(values) != 1 || (resp.ContentLength >= 0 && resp.ContentLength != length) {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(total, 10, 64)
-	return n, err == nil && n >= 0
+	interval, total, ok := strings.Cut(values[0], "/")
+	if !ok || !strings.EqualFold(interval, fmt.Sprintf("bytes 0-%d", length-1)) {
+		return 0, false
+	}
+	if total == "*" {
+		return 0, true
+	}
+	n, err := strconv.ParseUint(total, 10, 63)
+	if err != nil || n < uint64(length) {
+		return 0, false
+	}
+	return int64(n), true
 }
 
 func responseValidator(resp *http.Response) string {

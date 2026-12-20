@@ -126,7 +126,7 @@ func (r *Runtime) newEngine(ctx context.Context, memoryMB int) (wazero.Runtime, 
 }
 
 func pluginHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
-	transport := pluginTransport(privateNetworkDialer(allowPrivate))
+	transport := pluginTransport(fetch.NetworkDialer(allowPrivate))
 	transport.Proxy = http.ProxyFromEnvironment
 	if base != nil {
 		if t, ok := base.Transport.(*http.Transport); ok {
@@ -204,7 +204,7 @@ func sweepStale(dir string, olderThan time.Duration) {
 
 // call 执行一次插件动作，blob 是随请求传给插件的原始字节（如识曲音频）。
 func (i *instance) call(ctx context.Context, action string, payload any, blob []byte, out any) error {
-	input, err := json.Marshal(envelope{ABI: ABI, Action: action, Payload: payload})
+	input, err := json.Marshal(envelope{ABI: ABI, Action: action, Payload: payload, KVBatch: true, MediaProbe: len(i.state.mediaProbeHosts) > 0})
 	if err != nil {
 		return err
 	}
@@ -330,6 +330,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	probe.state.plugin = manifest.Name
 	probe.state.allowedHosts = p.allowedHosts
 	probe.state.mediaCapable = p.mediaCapable
+	probe.state.mediaProbeHosts = manifest.MediaProbeHosts
 
 	if err := r.initInstance(ctx, probe, ""); err != nil {
 		r.discard(ctx, probe)
@@ -454,17 +455,18 @@ func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string) (Ma
 func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string, hosts []string) (*instance, error) {
 	name := fmt.Sprintf("plugin/%s/%d", pluginName, r.seq.Add(1))
 	state := &instanceState{
-		plugin:       pluginName,
-		config:       p.config,
-		kv:           r.store,
-		allowedHosts: hosts,
-		maxHTTPBytes: r.cfg.HTTPMaxBytes,
-		httpClient:   p.httpClient,
-		log:          r.log,
-		mediaCapable: p.mediaCapable,
-		mediaDir:     r.cfg.MediaDir,
-		scratchDir:   r.cfg.ScratchDir,
-		downloader:   r.downloader,
+		plugin:          pluginName,
+		config:          p.config,
+		kv:              r.store,
+		allowedHosts:    hosts,
+		mediaProbeHosts: p.manifest.MediaProbeHosts,
+		maxHTTPBytes:    r.cfg.HTTPMaxBytes,
+		httpClient:      p.httpClient,
+		log:             r.log,
+		mediaCapable:    p.mediaCapable,
+		mediaDir:        r.cfg.MediaDir,
+		scratchDir:      r.cfg.ScratchDir,
+		downloader:      r.downloader,
 	}
 	r.states.Store(name, state)
 	// wazero 默认的时钟与随机源都是固定的假值，插件要靠真实时间判断 token 是否过期。

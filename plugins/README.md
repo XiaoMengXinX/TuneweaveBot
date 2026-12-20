@@ -240,6 +240,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
   "code": "ex",
   "capabilities": ["provider", "recognizer", "auth"],
   "auth_required": false,
+  "auth_notify": false,
   "default_tag_format": "id3",
   "commands": [
     {"name": "example", "description": "示例 provider 点歌"},
@@ -328,7 +329,10 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 为 `"token"`）。一个插件可同时支持多种方式：按 `mode` 在 `Begin` 里返回不同的 `Type`。
 
 - `auth_check` 默认开启。宿主在启动时、开启检测时和每30分钟调用 `Status`。网络错误直接返回 error，宿主保留上次结果。只有确认未登录时才返回 `Authenticated: false`。
-- `Manifest.AuthRequired` 决定未登录时是否暂停该插件的新下载。支持匿名访问的插件需要自行处理过期凭据。管理员提醒由 `auth_notify` 独立控制，默认开启，未登录时每2小时提醒一次。
+- `Manifest.AuthRequired` 只决定未登录时是否暂停该插件的新下载。支持匿名访问的插件需要自行处理过期凭据。
+- `Manifest.AuthNotify` 是ABI v2的可选字段，类型为`*bool`。设为`new(false)`默认关闭管理员提醒，设为`new(true)`默认开启。值为`nil`时SDK省略`auth_notify`字段。
+  - 启动和重载时，宿主优先使用插件配置段里的`auth_notify`，未配置时采用插件声明。两者都省略时开启提醒。
+  - 开启后，宿主在确认未登录时通知管理员，之后每2小时提醒一次，直到恢复登录。
 - `Manifest.AuthFallback` 可指定一个备用 provider 的名称。登录失效后，宿主把关键词搜索转到该平台。按ID点歌时，原插件须能在未登录时返回歌名、艺人和时长。每次点歌只切换一次，上传缓存按实际来源存储。
   - 宿主先查完整标题，双语标题还可拆分为译名和原名检索。未匹配时，根据歌名、艺人或首条时长相符的候选选择 `zh-TW`、`ja` 或 `ko`，重新获取原曲的本地化信息，先核对已有候选，仍未命中时再按该语言搜索。
   - 比对时忽略大小写、空白和标点，合并标题里的合作艺人，核对完整署名，顺序可不同。保留Live、Remix等版本标记。优先选择时差在1秒内的候选，其次比较完整歌名和时差。时差超过1秒且不超过3秒时，可用备用插件的 `Recording` 复核，最终时差仍须在1秒内。
@@ -352,9 +356,13 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
 | `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`memory_mb`/`proxy`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
+| `c.KVCompareAndSwapMany(changes)` | `c.CanBatchKV`为真时，原子比较并更新本插件的多个键。任一旧值不匹配则返回false并保留全部原值。`KVChange`的Old和Value用nil表示键不存在，空字节串表示键存在且值为空。 |
 | `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |
 | `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
+| `c.ProbeMedia(url)` | `c.CanProbeMedia`为真时，按下载器的网络策略读取文件头。返回HTTP状态码和成功响应的前64字节，供插件确认媒体格式。 |
 | `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |
+
+媒体探测通过`Manifest.MediaProbeHosts`单独声明目标主机，支持`*.example.com`。宿主只发起不带凭据的HTTPS Range GET，禁止自定义端口、用户信息和重定向。探测不会授予常规HTTP访问权限。旧版ABI v2宿主或未声明探测域名时，`c.CanProbeMedia`为假。原生测试可通过`plugintest.Host.ProbeMedia`模拟探测。
 
 时间与随机数直接用标准库（`time.Now`、`crypto/rand`），宿主已为沙箱接上真实时钟与熵源。
 

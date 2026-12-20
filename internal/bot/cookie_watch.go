@@ -116,12 +116,12 @@ func (a *App) setLoginStatus(ctx context.Context, name string, loggedIn bool, ve
 
 // 调用方持有 warnMu。提醒与能否匿名下载相互独立，每个平台最多一个提醒循环。
 func (a *App) loginNotice(name string, w *loginWatch) string {
-	muted := a.cfg.Plugins.Settings[a.pluginSection(name)].MuteAuthNotify
-	if muted || a.auth.Available(name) {
+	notify := a.cfg.Plugins.Settings[a.pluginSection(name)].AuthNotifyEnabled()
+	if !notify || a.auth.Available(name) {
 		if w.cancel != nil {
 			w.cancel()
 			w.cancel = nil
-			if !muted {
+			if notify {
 				return render.CookieResumedAdmin(a.providerDisplay(name))
 			}
 		}

@@ -154,13 +154,17 @@ type Manifest struct {
 	VersionURL string `json:"version_url,omitempty"`
 	Code       string `json:"code"` // ^[a-z0-9]{1,8}$，用于 Telegram 回调参数
 	// AuthRequired 为 true 时，未登录会暂停该插件的下载。
-	AuthRequired     bool      `json:"auth_required"`
+	AuthRequired bool `json:"auth_required"`
+	// AuthNotify 指定未登录时是否默认提醒管理员。nil 表示默认开启，宿主配置优先。
+	AuthNotify       *bool     `json:"auth_notify,omitempty"`
 	AuthFallback     string    `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
 	DefaultTagFormat string    `json:"default_tag_format,omitempty"`
 	Commands         []Command `json:"commands,omitempty"`
 	Resources        Resources `json:"resources,omitzero"`
 	// HTTPAllowedHosts 是允许访问的主机，支持 *.example.com；为空时禁止一切 HTTP。
 	HTTPAllowedHosts []string `json:"http_allowed_hosts,omitempty"`
+	// MediaProbeHosts 单独声明允许下载器探测文件头的 HTTPS 主机。
+	MediaProbeHosts []string `json:"media_probe_hosts,omitempty"`
 	// LinkHosts 是 Match 能识别的链接域名。声明后，像链接的文本只有包含其中某个
 	// 域名时宿主才调用 Match。
 	LinkHosts    []string      `json:"link_hosts,omitempty"`

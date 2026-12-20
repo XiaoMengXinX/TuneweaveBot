@@ -17,9 +17,17 @@ import (
 var writeMu sync.Mutex
 
 var (
+	bareKey       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	sectionLine   = regexp.MustCompile(`^\s*\[\s*([^\[\]\s]+)\s*\]\s*(#.*)?$`)
 	cacheChatLine = regexp.MustCompile(`^(\s*cache_chat\s*=\s*)[+-]?\d+(.*)$`)
 )
+
+func pluginHeader(name string) string {
+	if !bareKey.MatchString(name) {
+		name = strconv.Quote(name)
+	}
+	return "[plugins." + name + "]"
+}
 
 // UpdatePluginValue 修改 [plugins.<section>] 段内的某个字符串键。
 func UpdatePluginValue(path, section, key, value string) error {
@@ -56,7 +64,7 @@ func updatePluginLiteral(path, section, key string, value any) error {
 	if updated == "" {
 		lines := strings.Split(string(data), "\n")
 		if insert < 0 {
-			lines = append(lines, "", "[plugins."+section+"]")
+			lines = append(lines, "", pluginHeader(section))
 			insert = len(lines)
 		}
 		updated = strings.Join(slices.Insert(lines, insert, key+" = "+literal), "\n")

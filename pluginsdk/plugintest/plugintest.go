@@ -41,6 +41,7 @@ type LogEntry struct {
 
 // Host 是假宿主。字段可在测试中随时修改。
 type Host struct {
+	ProbeMedia func(string) (pluginsdk.MediaProbe, error)
 	// Config 是 Context.Config 读到的 [plugins.<name>] 段。
 	Config any
 	// Transport 处理插件发出的 HTTP 请求与 DownloadToScratch，为 nil 时请求一律失败。
@@ -95,7 +96,7 @@ func (h *Host) Call(action string, payload any, blob []byte, out any) error {
 	if err != nil {
 		return err
 	}
-	input, err := json.Marshal(map[string]any{"abi": pluginsdk.ABI, "action": action, "payload": json.RawMessage(rawPayload)})
+	input, err := json.Marshal(map[string]any{"abi": pluginsdk.ABI, "kv_batch": true, "media_probe": h.ProbeMedia != nil, "action": action, "payload": json.RawMessage(rawPayload)})
 	if err != nil {
 		return err
 	}
@@ -132,7 +133,7 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 		Token     string      `json:"token"`
 	}
 	// media.download 的 headers 是另一种结构，由 download 自行解码
-	if name != "media.download" {
+	if name != "media.download" && name != "kv.cas_many" {
 		if err := json.Unmarshal(req, &in); err != nil {
 			return nil, err
 		}
@@ -153,6 +154,25 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 	case "kv.set":
 		h.KV[in.Key] = bytes.Clone(blob)
 		return nil, nil
+	case "kv.cas_many":
+		var changes map[string]pluginsdk.KVChange
+		if err := json.Unmarshal(req, &changes); err != nil {
+			return nil, err
+		}
+		for k, v := range changes {
+			old, found := h.KV[k]
+			if found != (v.Old != nil) || !bytes.Equal(old, v.Old) {
+				return false, nil
+			}
+		}
+		for k, v := range changes {
+			if v.Value == nil {
+				delete(h.KV, k)
+			} else {
+				h.KV[k] = v.Value
+			}
+		}
+		return true, nil
 	case "kv.cas":
 		prev, found := h.KV[in.Key]
 		if found != (in.Old != nil) || !bytes.Equal(prev, in.Old) {
@@ -206,6 +226,11 @@ func (h *Host) hostCall(name string, req, blob []byte) (any, error) {
 	case "media.abort":
 		delete(h.sinks, in.Token)
 		return nil, nil
+	case "media.probe":
+		if h.ProbeMedia == nil {
+			return nil, errors.New("media probe unavailable")
+		}
+		return h.ProbeMedia(in.URL)
 	case "media.download":
 		return h.download(req)
 	}

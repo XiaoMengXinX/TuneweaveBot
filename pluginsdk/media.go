@@ -84,3 +84,16 @@ func (c *Context) DownloadToScratch(url string, opts DownloadOptions) (*Download
 	}
 	return &out, nil
 }
+
+// MediaProbe 包含媒体服务器的状态码和成功响应的前64字节。
+type MediaProbe struct {
+	Status int    `json:"status"`
+	Prefix []byte `json:"prefix"`
+}
+
+// ProbeMedia 以下载器的网络策略读取文件头。调用前检查 CanProbeMedia。
+func (c *Context) ProbeMedia(url string) (MediaProbe, error) {
+	var out MediaProbe
+	err := callHost("media.probe", map[string]string{"url": url}, nil, &out)
+	return out, err
+}

@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +52,7 @@ func CompleteConfig(path string, missing []plugin.PluginConfigSchema) error {
 
 // insertFields 把一个插件缺失的配置项插入到对应 [plugins.<name>] 段尾，段不存在时新建。
 func insertFields(lines []string, s plugin.PluginConfigSchema) []string {
-	header := fmt.Sprintf("[plugins.%s]", s.Name)
+	header := pluginHeader(s.Name)
 	insert, _, _ := pluginPosition([]byte(strings.Join(lines, "\n")), s.Name, "")
 	start := insert - 1
 

@@ -37,7 +37,11 @@ func callHost(name string, req any, blob []byte, out any) error {
 }
 
 // Context 提供宿主能力。
-type Context struct{}
+type Context struct {
+	// CanProbeMedia 表示宿主支持探测且插件声明了 MediaProbeHosts。
+	CanProbeMedia bool
+	CanBatchKV    bool // 宿主支持多键原子比较和更新。
+}
 
 // 日志级别。
 const (
@@ -101,4 +105,17 @@ func (c *Context) KVList() ([]string, error) {
 		return nil, err
 	}
 	return out.Keys, nil
+}
+
+// KVChange 描述一个键的预期值和目标值。nil表示键不存在，空字节串表示存在的空值。
+type KVChange struct {
+	Old   []byte `json:"old"`
+	Value []byte `json:"value"`
+}
+
+// KVCompareAndSwapMany 仅当所有键与预期一致时原子写入。调用前检查 CanBatchKV。
+func (c *Context) KVCompareAndSwapMany(changes map[string]KVChange) (bool, error) {
+	var swapped bool
+	err := callHost("kv.cas_many", changes, nil, &swapped)
+	return swapped, err
 }

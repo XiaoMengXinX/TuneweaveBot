@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,12 +41,40 @@ type Progress struct {
 // 音频与封面使用相同的网络策略，跨任务复用空闲连接。
 var downloadTransport = &http.Transport{
 	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+	DialContext:           NetworkDialer(true),
 	TLSHandshakeTimeout:   10 * time.Second,
 	ResponseHeaderTimeout: 30 * time.Second,
 	IdleConnTimeout:       90 * time.Second,
 	MaxIdleConns:          100,
 	MaxIdleConnsPerHost:   partCount,
+}
+
+// 走环境代理时拨号目标是管理员配置的代理。每次重定向都重新判断代理和NO_PROXY。
+type publicTransport struct{ direct, proxied *http.Transport }
+
+func (t publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxy, err := t.proxied.Proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil {
+		return t.proxied.RoundTrip(req)
+	}
+	return t.direct.RoundTrip(req)
+}
+
+var publicDownloadTransport = func() publicTransport {
+	t := downloadTransport.Clone()
+	t.Proxy = nil
+	t.DialContext = NetworkDialer(false)
+	return publicTransport{direct: t, proxied: downloadTransport}
+}()
+
+func (dl *Downloader) transport() http.RoundTripper {
+	if dl.allowPrivate {
+		return downloadTransport
+	}
+	return publicDownloadTransport
 }
 
 type Downloader struct {
@@ -126,7 +153,7 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 	defer root.Remove(tmp)
 
 	task := downloadTask{
-		client: http.Client{Transport: downloadTransport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		client: http.Client{Transport: dl.transport(), CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}

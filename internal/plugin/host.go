@@ -8,12 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -25,13 +23,14 @@ import (
 
 // instanceState 是一个插件实例可见的宿主能力。
 type instanceState struct {
-	plugin       string
-	config       json.RawMessage
-	kv           *store.Store
-	allowedHosts []string
-	maxHTTPBytes int64
-	httpClient   *http.Client
-	log          *logrus.Logger
+	plugin          string
+	config          json.RawMessage
+	kv              *store.Store
+	allowedHosts    []string
+	mediaProbeHosts []string
+	maxHTTPBytes    int64
+	httpClient      *http.Client
+	log             *logrus.Logger
 
 	mediaCapable bool                  // manifest 是否声明 "media" 能力
 	mediaDir     string                // 媒体文件落盘目录
@@ -144,6 +143,7 @@ func writeResponse(m api.Module, state *instanceState, respPtr, respCap uint32, 
 func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []byte) ([]byte, error) {
 	var in struct {
 		Level   string `json:"level"`
+		URL     string `json:"url"`
 		Message string `json:"message"`
 		Key     string `json:"key"`
 		Old     []byte `json:"old"`
@@ -152,6 +152,41 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		Token   string `json:"token"`
 	}
 	switch name {
+	case "kv.cas_many":
+		var changes map[string]struct{ Old, Value []byte }
+		if err := json.Unmarshal(req, &changes); err != nil {
+			return nil, err
+		}
+		swapped := false
+		err := s.kv.PluginTransaction(ctx, func(tx *store.Store) error {
+			for key, change := range changes {
+				value, found, err := tx.PluginKVGet(s.plugin, key)
+				if err != nil {
+					return err
+				}
+				if found != (change.Old != nil) || !bytes.Equal(value, change.Old) {
+					return nil
+				}
+			}
+			for key, change := range changes {
+				if (change.Old == nil) == (change.Value == nil) && bytes.Equal(change.Old, change.Value) {
+					continue
+				}
+				if change.Value == nil {
+					if err := tx.PluginKVDelete(s.plugin, key); err != nil {
+						return err
+					}
+				} else if err := tx.PluginKVSet(s.plugin, key, change.Value); err != nil {
+					return err
+				}
+			}
+			swapped = true
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return okResponse(swapped)
 	case "http.request":
 		var in hostHTTPRequest
 		if err := json.Unmarshal(req, &in); err != nil {
@@ -217,6 +252,17 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 			return nil, err
 		}
 		return okResponse(map[string]any{"keys": keys})
+
+	case "media.probe":
+		u, err := url.Parse(in.URL)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() || !hostAllowed(u.Hostname(), s.mediaProbeHosts) {
+			return nil, errors.New("media probe URL not allowed")
+		}
+		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL)
+		if err != nil {
+			return nil, errors.New("media probe failed")
+		}
+		return okResponse(map[string]any{"status": status, "prefix": prefix})
 
 	case "config.get":
 		config := s.config
@@ -413,27 +459,4 @@ func hostAllowed(host string, allowed []string) bool {
 		}
 	}
 	return false
-}
-
-// privateNetworkDialer 在连接前检查解析后的 IP，防止插件把宿主当作 SSRF 跳板。
-func privateNetworkDialer(allowPrivate bool) func(context.Context, string, string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 30 * time.Second}
-	if allowPrivate {
-		return dialer.DialContext
-	}
-	dialer.Control = func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		ip := net.ParseIP(host)
-		if ip == nil {
-			return fmt.Errorf("invalid address %q", address)
-		}
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return fmt.Errorf("private network access denied: %s", ip)
-		}
-		return nil
-	}
-	return dialer.DialContext
 }

@@ -14,10 +14,9 @@ import (
 
 func TestGenerateTemplate(t *testing.T) {
 	schemas := []plugin.PluginConfigSchema{{
-		Name:         "demo",
-		DisplayName:  "示例",
-		HasAuth:      true,
-		AuthRequired: true,
+		Name:        "demo",
+		DisplayName: "示例",
+		HasAuth:     true,
 		Fields: []plugin.ConfigField{
 			{Key: "token", Type: "string", Default: "", Secret: true, Comment: "访问凭据"},
 			{Key: "region", Type: "string", Default: "cn", Comment: "区域"},
@@ -57,15 +56,21 @@ func TestGenerateTemplate(t *testing.T) {
 	}
 }
 
-func TestGenerateTemplateOptionalAuthIsQuiet(t *testing.T) {
-	out := GenerateTemplate([]plugin.PluginConfigSchema{{
-		Name:         "guest",
-		DisplayName:  "访客平台",
-		HasAuth:      true,
-		AuthRequired: false,
-	}})
-	if !strings.Contains(string(out), "auth_check = true") || !strings.Contains(string(out), "auth_notify = false") {
-		t.Fatal("可匿名插件应默认保留检查并关闭提醒")
+func TestGenerateTemplateAuthNotify(t *testing.T) {
+	out := GenerateTemplate([]plugin.PluginConfigSchema{
+		{Name: "quiet", HasAuth: true, AuthNotify: new(false)},
+		{Name: "alerts", HasAuth: true, AuthNotify: new(true)},
+		{Name: "plain", AuthNotify: new(true)},
+	})
+	_, sections, err := extractPluginSections(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sections["quiet"]["auth_check"] != true || sections["quiet"]["auth_notify"] != false || sections["alerts"]["auth_notify"] != true {
+		t.Error("模板应按插件声明设置提醒并保留登录检测")
+	}
+	if _, ok := sections["plain"]["auth_notify"]; ok {
+		t.Error("未提供登录能力的插件不生成提醒配置")
 	}
 }
 
@@ -81,5 +86,44 @@ func TestGenerateTemplateFullLoad(t *testing.T) {
 	}
 	if _, err := Load(path); err != nil {
 		t.Fatalf("补全后加载失败: %v", err)
+	}
+}
+
+func TestDottedPluginSection(t *testing.T) {
+	const section = "demo.v2"
+	schema := plugin.PluginConfigSchema{Name: section, HasAuth: true, AuthNotify: new(false), Fields: []plugin.ConfigField{{Key: "token", Type: "string", Default: ""}}}
+	for _, src := range []string{"template", "complete", "toggle"} {
+		t.Run(src, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "config.toml")
+			var data []byte
+			if src == "template" {
+				data = GenerateTemplate([]plugin.PluginConfigSchema{schema})
+			}
+			if err := os.WriteFile(file, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if src == "complete" {
+				if err := CompleteConfig(file, []plugin.PluginConfigSchema{schema}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := SetPluginBool(file, section, "auth_notify", true); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Plugins map[string]any `toml:"plugins"`
+			}
+			if err := toml.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			values, _ := got.Plugins[section].(map[string]any)
+			if got.Plugins["demo"] != nil || values["auth_notify"] != true {
+				t.Fatal("plugin name was split")
+			}
+		})
 	}
 }

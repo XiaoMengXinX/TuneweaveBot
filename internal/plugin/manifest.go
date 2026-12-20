@@ -25,10 +25,12 @@ type Manifest struct {
 	Code             string        `json:"code"`
 	Capabilities     []string      `json:"capabilities"`
 	AuthRequired     bool          `json:"auth_required"`
+	AuthNotify       *bool         `json:"auth_notify,omitempty"`
 	AuthFallback     string        `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
 	DefaultTagFormat string        `json:"default_tag_format"`
 	Commands         []Command     `json:"commands"`
 	Resources        Resources     `json:"resources"`
+	MediaProbeHosts  []string      `json:"media_probe_hosts,omitempty"`
 	HTTPAllowedHosts []string      `json:"http_allowed_hosts"`
 	LinkHosts        []string      `json:"link_hosts,omitempty"` // provider.match 能识别的链接域名，供宿主预筛
 	ConfigSchema     []ConfigField `json:"config_schema,omitempty"`

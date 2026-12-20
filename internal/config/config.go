@@ -112,12 +112,30 @@ type PluginsConfig struct {
 
 // PluginSettings 是 [plugins.<name>] 中由宿主解释、不传给插件的键。
 type PluginSettings struct {
-	Disabled       bool     // enabled = false
-	SkipAuthCheck  bool     // auth_check = false
-	MuteAuthNotify bool     // auth_notify = false
-	Instances      int      // 覆盖 [plugins] instances，0 表示未设置
-	MemoryMB       int      // 覆盖 [plugins] memory_mb，0 表示未设置
-	Proxy          *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
+	Disabled      bool     // enabled = false
+	SkipAuthCheck bool     // auth_check = false
+	AuthNotify    *bool    // auth_notify，未配置时沿用插件声明
+	Instances     int      // 覆盖 [plugins] instances，0 表示未设置
+	MemoryMB      int      // 覆盖 [plugins] memory_mb，0 表示未设置
+	Proxy         *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
+}
+
+// ApplyAuthDefaults 在加载插件后按配置段补上登录提醒的默认值。
+func (p PluginsConfig) ApplyAuthDefaults(schemas []plugin.PluginConfigSchema) {
+	for _, s := range schemas {
+		if !s.HasAuth {
+			continue
+		}
+		settings := p.Settings[s.Name]
+		if settings.AuthNotify == nil {
+			settings.AuthNotify = s.AuthNotify
+			p.Settings[s.Name] = settings
+		}
+	}
+}
+
+func (s PluginSettings) AuthNotifyEnabled() bool {
+	return s.AuthNotify == nil || *s.AuthNotify
 }
 
 // pluginsHostKeys 是 [plugins] 段中宿主自身的字段名；其余子表都视为插件配置段。
@@ -278,15 +296,20 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 	out := make(map[string]PluginSettings, len(sections))
 	for name, section := range sections {
 		var settings PluginSettings
-		for key, disabled := range map[string]*bool{
-			"enabled": &settings.Disabled, "auth_check": &settings.SkipAuthCheck, "auth_notify": &settings.MuteAuthNotify,
-		} {
+		for _, key := range []string{"enabled", "auth_check", "auth_notify"} {
 			if raw, ok := section[key]; ok {
 				enabled, ok := raw.(bool)
 				if !ok {
 					return nil, fmt.Errorf("配置项 [plugins.%s] %s 必须为 true 或 false", name, key)
 				}
-				*disabled = !enabled
+				switch key {
+				case "enabled":
+					settings.Disabled = !enabled
+				case "auth_check":
+					settings.SkipAuthCheck = !enabled
+				case "auth_notify":
+					settings.AuthNotify = &enabled
+				}
 			}
 		}
 		if raw, ok := section["instances"]; ok {

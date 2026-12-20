@@ -31,7 +31,7 @@ func (a *App) pluginStatuses() []render.PluginStatus {
 			items[i].Auth = a.auth.State(info.Name)
 			settings := a.pluginSettings(a.pluginSection(info.Name))
 			items[i].AuthCheck = !settings.SkipAuthCheck
-			items[i].AuthNotify = !settings.MuteAuthNotify
+			items[i].AuthNotify = settings.AuthNotifyEnabled()
 		}
 	}
 	return items
@@ -243,7 +243,7 @@ func (a *App) setPluginAuth(name, key string, enabled bool, userID int64) error 
 		settings.SkipAuthCheck = !enabled
 		w.version++
 	} else {
-		settings.MuteAuthNotify = !enabled
+		settings.AuthNotify = &enabled
 	}
 	a.cfg.Plugins.Settings[section] = settings
 	notice := a.loginNotice(name, w)

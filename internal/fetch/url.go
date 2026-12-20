@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"syscall"
+	"time"
 )
 
 // ValidateURL 校验插件返回的下载地址：只允许 http/https，且（默认）不指向
@@ -46,4 +48,22 @@ func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 func isPrivateAddr(ip netip.Addr) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+// NetworkDialer 在实际连接时复查IP，避免DNS解析结果在校验后变化。
+func NetworkDialer(allowPrivate bool) func(context.Context, string, string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	if !allowPrivate {
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			addr, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if isPrivateAddr(addr.Addr().Unmap()) {
+				return fmt.Errorf("private network access denied: %s", addr.Addr())
+			}
+			return nil
+		}
+	}
+	return dialer.DialContext
 }
