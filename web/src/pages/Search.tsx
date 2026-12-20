@@ -20,7 +20,7 @@ export function Search({ me, hidden }: { me: Me; hidden: boolean }) {
   const results = useQuery({
     queryKey: ['search', provider, keyword],
     queryFn: ({ signal }) => get<SearchResults>('/search' + query({ q: keyword, provider }), signal),
-    enabled: keyword !== '',
+    enabled: keyword !== '' && me.providers.length > 0,
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
@@ -48,7 +48,11 @@ export function Search({ me, hidden }: { me: Me; hidden: boolean }) {
         )}
       </div>
 
-      {keyword === '' ? (
+      {me.providers.length === 0 ? (
+        <Empty icon="search" title={t.search.noSource}>
+          {t.search.noSourceHint}
+        </Empty>
+      ) : keyword === '' ? (
         <Empty icon="search" title={t.search.idle}>
           {t.search.idleHint}
         </Empty>

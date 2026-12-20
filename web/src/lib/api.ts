@@ -242,6 +242,8 @@ export interface PluginInfo {
 
 export interface Plugins {
   plugins: PluginInfo[]
+  /** 配置的默认音源，空串表示自动选择；当前生效的音源见 PluginInfo.default */
+  default: string
   rollbacks: { name: string; display_name: string; version: string; error: string }[]
 }
 

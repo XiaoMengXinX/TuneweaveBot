@@ -73,6 +73,15 @@ let cacheChat = -1001234567890
 let login: T.LoginSession | null = null
 let loginTimer = 0
 if (params.get('expired') === '1') plugins[0].auth = 'guest'
+if (params.get('noplugins') === '1') plugins.length = 0
+// 配置的默认音源；生效的默认音源在它不可用时取第一个已启用的音源
+let defaultSource = params.get('default') ?? 'netease'
+function applyDefault() {
+  const sources = plugins.filter((p) => p.enabled && p.capabilities.includes('provider'))
+  const current = sources.find((p) => p.name === defaultSource) ?? sources[0]
+  for (const p of plugins) p.default = p === current
+}
+applyDefault()
 
 function activeProviders() {
   return plugins.filter((p) => p.enabled && p.capabilities.includes('provider')).map((p) => ({
@@ -309,7 +318,15 @@ export async function handle(method: string, url: string, body: unknown): Promis
           return { ...p, display_name: p.name, version: '', capabilities: [], instances: 0, memory_bytes: 0 }
         }),
         rollbacks: params.get('rollback') === '1' ? [{ name: 'netease', display_name: '网易云音乐', version: 'v1.4.1（2026-10-28 09:12:44）', error: 'manifest: abi version 3 not supported' }] : [],
+        default: defaultSource,
       } satisfies T.Plugins
+    case 'POST /admin/plugins/default':
+      await wait(600)
+      if (data.name && !activeProviders().some((p) => p.name === data.name)) throw new ApiError(400, '未知的平台')
+      defaultSource = data.name
+      applyDefault()
+      generation++
+      return {}
     case 'POST /admin/plugins/check':
       await wait(700)
       return { updates: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], checked: 1, error: '' } satisfies T.UpdateCheck
@@ -319,6 +336,8 @@ export async function handle(method: string, url: string, body: unknown): Promis
       return { results: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], reloading: true }
     case 'POST /admin/plugins/install':
       await wait(1200)
+      plugins.push({ name: 'youtubemusic', display_name: 'YouTube Music', version: 'v1.6.1', build: '', capabilities: ['provider', 'auth'], instances: 2, memory_bytes: 18 << 20, default: false, enabled: true, updatable: true, auth_check: true, auth_notify: false, path: 'plugins/youtubemusic.wasm.gz', auth: 'guest' })
+      applyDefault()
       generation++
       return {}
     case 'GET /admin/config':
@@ -427,6 +446,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
       await wait(600)
       if (method === 'DELETE') plugins.splice(plugins.indexOf(p), 1)
       else p.enabled = data.enabled
+      applyDefault()
       generation++
       return {}
     }

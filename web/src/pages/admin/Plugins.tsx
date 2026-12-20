@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
-import { AuthBadge, CellSkeleton, ErrorState, Switch } from '../../components/ui'
+import { AuthBadge, CellSkeleton, Chips, Empty, ErrorState, Switch } from '../../components/ui'
 import { del, get, post, type PluginInfo, type PluginUpdate, type Plugins as PluginsData, type UpdateCheck } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useReloadMutation } from '../../lib/hooks'
@@ -16,7 +16,17 @@ const usePlugins = () => useQuery({
   refetchInterval: 10_000,
 })
 
-function usePluginToggle(onSuccess?: () => void) {
+const isSource = (p: PluginInfo) => p.enabled && p.capabilities.includes('provider')
+
+// 停用或卸载音源前说明对点歌的影响。
+function sourceImpact(plugin: PluginInfo, plugins: PluginInfo[]): string {
+  if (!isSource(plugin)) return ''
+  const next = plugins.find((p) => isSource(p) && p !== plugin)
+  if (!next) return t.plugins.lastSource
+  return plugin.default ? t.plugins.defaultMoves : ''
+}
+
+function usePluginToggle(plugins: PluginInfo[], onSuccess?: () => void) {
   const { mutate, isPending } = useReloadMutation({
     onSuccess,
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
@@ -25,8 +35,10 @@ function usePluginToggle(onSuccess?: () => void) {
   return {
     isPending,
     async change(plugin: PluginInfo, enabled: boolean) {
-      const ask = enabled ? t.plugins.confirmEnable : t.plugins.confirmDisable
-      if (await confirmDialog(ask(plugin.display_name))) mutate({ name: plugin.name, enabled })
+      const ask = enabled
+        ? t.plugins.confirmEnable(plugin.display_name)
+        : t.plugins.confirmDisable(plugin.display_name) + sourceImpact(plugin, plugins)
+      if (await confirmDialog(ask)) mutate({ name: plugin.name, enabled })
     },
   }
 }
@@ -50,8 +62,12 @@ export function Plugins() {
     onSuccess: () => setUrl(''),
   })
 
-  const toggle = usePluginToggle(check.reset)
-  const busy = toggle.isPending || install.isPending || apply.isPending || check.isPending
+  const setDefault = useReloadMutation({
+    mutationFn: (name: string) => post('/admin/plugins/default', { name }),
+  })
+
+  const toggle = usePluginToggle(plugins.data?.plugins ?? [], check.reset)
+  const busy = toggle.isPending || install.isPending || apply.isPending || check.isPending || setDefault.isPending
   const updates = check.data?.updates ?? []
   const { mutate } = apply
   const onApply = useCallback(async () => {
@@ -81,6 +97,9 @@ export function Plugins() {
   const data = plugins.data
   const memory = data.plugins.reduce((total, p) => total + p.memory_bytes, 0)
   const checkable = data.plugins.some((p) => p.updatable)
+  const sources = data.plugins.filter(isSource)
+  const configured = data.plugins.find((p) => p.name === data.default)?.display_name ?? data.default
+  const current = sources.find((p) => p.default)
 
   return (
     <div className="page sub">
@@ -96,97 +115,133 @@ export function Plugins() {
             </span>
           </div>
         ))}
-        <div className="card">
-          {data.plugins.map((p) => (
-            <div className="cell plugin-row" key={p.name}>
-              <button className="cell-main plugin-link" onClick={() => push(`/admin/plugins/${encodeURIComponent(p.name)}`)}>
-                <span className="cell-main">
-                  <span className="cell-title truncate">{p.display_name}</span>
-                  <span className="cell-sub num">
-                    {p.enabled ? (
-                      <>
-                        <span className="truncate">{p.version}</span>
-                        <span>{formatBytes(p.memory_bytes)}</span>
-                      </>
-                    ) : t.plugins.disabled}
-                  </span>
-                </span>
-                <span className="cell-side">
-                  {p.default && <span className="badge accent">{t.common.default}</span>}
-                  {p.auth === 'expired' && <AuthBadge auth="expired" />}
-                </span>
-                <span className="chevron">
-                  <Icon name="chevron" size={18} />
-                </span>
-              </button>
-              {!p.default && (
-                <Switch
-                  label={p.display_name}
-                  checked={p.enabled}
-                  disabled={busy}
-                  onChange={(enabled) => toggle.change(p, enabled)}
-                />
-              )}
+        {data.plugins.length === 0 ? (
+          <Empty icon="puzzle" title={t.plugins.empty}>
+            {t.plugins.emptyHint}
+          </Empty>
+        ) : (
+          <>
+            <div className="card">
+              {data.plugins.map((p) => (
+                <div className="cell plugin-row" key={p.name}>
+                  <button className="cell-main plugin-link" onClick={() => push(`/admin/plugins/${encodeURIComponent(p.name)}`)}>
+                    <span className="cell-main">
+                      <span className="cell-title truncate">{p.display_name}</span>
+                      <span className="cell-sub num">
+                        {p.enabled ? (
+                          <>
+                            <span className="truncate">{p.version}</span>
+                            <span>{formatBytes(p.memory_bytes)}</span>
+                          </>
+                        ) : t.plugins.disabled}
+                      </span>
+                    </span>
+                    <span className="cell-side">
+                      {p.default && <span className="badge accent">{t.common.default}</span>}
+                      {p.auth === 'expired' && <AuthBadge auth="expired" />}
+                    </span>
+                    <span className="chevron">
+                      <Icon name="chevron" size={18} />
+                    </span>
+                  </button>
+                  <Switch
+                    label={p.display_name}
+                    checked={p.enabled}
+                    disabled={busy}
+                    onChange={(enabled) => toggle.change(p, enabled)}
+                  />
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <p className="section-note" style={{ marginTop: 0 }}>{t.plugins.totalMemory(formatBytes(memory))}</p>
+            <p className="section-note" style={{ marginTop: 0 }}>{t.plugins.totalMemory(formatBytes(memory))}</p>
+          </>
+        )}
       </div>
 
-      <h2 className="section-title">{t.plugins.updates}</h2>
-      <div className="stack">
-        {check.data &&
-          (check.data.checked === 0 ? (
-            <div className="notice">
-              <Icon name="alert" size={18} />
-              <span>{t.plugins.noneUpdatable}</span>
-            </div>
-          ) : updates.length === 0 && !check.data.error ? (
-            <div className="notice ok">
-              <Icon name="check" size={18} />
-              <span>{t.plugins.upToDate}</span>
-            </div>
-          ) : null)}
-        {check.data?.error && (
-          <div className="notice danger">
-            <Icon name="alert" size={18} />
-            <span className="selectable">{t.plugins.checkError(check.data.error)}</span>
+      {(current || data.default !== '') && (
+        <>
+          <h2 className="section-title">{t.plugins.defaultSource}</h2>
+          <div className="stack">
+            <Chips
+              value={data.default}
+              onChange={async (name) => {
+                const target = sources.find((p) => p.name === name)
+                const ask = target ? t.plugins.confirmDefault(target.display_name) : t.plugins.confirmDefaultAuto
+                if (!busy && (await confirmDialog(ask))) setDefault.mutate(name)
+              }}
+              options={[{ value: '', label: t.plugins.auto }, ...sources.map((p) => ({ value: p.name, label: p.display_name }))]}
+            />
+            <p className="section-note" style={{ marginTop: 0 }}>
+              {!current
+                ? t.plugins.defaultMissing(configured)
+                : data.default === ''
+                  ? t.plugins.defaultAuto(current.display_name)
+                  : data.default === current.name
+                    ? t.plugins.defaultFixed
+                    : t.plugins.defaultUnavailable(configured, current.display_name)}
+            </p>
           </div>
-        )}
-        {updates.length > 0 && (
-          <dl className="card">
-            {updates.map((u) => (
-              <div className="kv" key={u.name}>
-                <dt>{u.display_name}</dt>
-                <dd className="num">
-                  {u.from} → {u.to}
-                </dd>
+        </>
+      )}
+
+      {data.plugins.length > 0 && (
+        <>
+          <h2 className="section-title">{t.plugins.updates}</h2>
+          <div className="stack">
+            {check.data &&
+              (check.data.checked === 0 ? (
+                <div className="notice">
+                  <Icon name="alert" size={18} />
+                  <span>{t.plugins.noneUpdatable}</span>
+                </div>
+              ) : updates.length === 0 && !check.data.error ? (
+                <div className="notice ok">
+                  <Icon name="check" size={18} />
+                  <span>{t.plugins.upToDate}</span>
+                </div>
+              ) : null)}
+            {check.data?.error && (
+              <div className="notice danger">
+                <Icon name="alert" size={18} />
+                <span className="selectable">{t.plugins.checkError(check.data.error)}</span>
               </div>
-            ))}
-          </dl>
-        )}
-        {apply.data && (
-          <dl className="card">
-            {apply.data.results.map((r) => (
-              <div className="kv" key={r.name}>
-                <dt>{r.display_name}</dt>
-                <dd className="num" style={r.error ? { color: 'var(--danger-text)' } : undefined}>
-                  {r.error ?? t.plugins.updatedTo(r.to)}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        <button className="btn" disabled={!checkable || busy} onClick={() => check.mutate()}>
-          {check.isPending ? <span className="spinner" /> : <Icon name="refresh" size={18} />}
-          {t.plugins.check}
-        </button>
-        <p className="section-note" style={{ marginTop: 0 }}>
-          {checkable
-            ? t.plugins.checkNote
-            : t.plugins.noUpdateUrl}
-        </p>
-      </div>
+            )}
+            {updates.length > 0 && (
+              <dl className="card">
+                {updates.map((u) => (
+                  <div className="kv" key={u.name}>
+                    <dt>{u.display_name}</dt>
+                    <dd className="num">
+                      {u.from} → {u.to}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {apply.data && (
+              <dl className="card">
+                {apply.data.results.map((r) => (
+                  <div className="kv" key={r.name}>
+                    <dt>{r.display_name}</dt>
+                    <dd className="num" style={r.error ? { color: 'var(--danger-text)' } : undefined}>
+                      {r.error ?? t.plugins.updatedTo(r.to)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            <button className="btn" disabled={!checkable || busy} onClick={() => check.mutate()}>
+              {check.isPending ? <span className="spinner" /> : <Icon name="refresh" size={18} />}
+              {t.plugins.check}
+            </button>
+            <p className="section-note" style={{ marginTop: 0 }}>
+              {checkable
+                ? t.plugins.checkNote
+                : t.plugins.noUpdateUrl}
+            </p>
+          </div>
+        </>
+      )}
 
       <h2 className="section-title">{t.plugins.install}</h2>
       <div className="stack">
@@ -228,7 +283,7 @@ export function PluginDetail({ name }: { name: string }) {
     queryFn: () => get<{ manifest: unknown }>(`${path}/manifest`),
     enabled: p?.enabled === true,
   })
-  const toggle = usePluginToggle()
+  const toggle = usePluginToggle(plugins.data?.plugins ?? [])
   const uninstall = useReloadMutation({
     mutationFn: () => del(path),
     onSuccess: () => back(),
@@ -249,7 +304,7 @@ export function PluginDetail({ name }: { name: string }) {
     <div className="page sub">
       <h1 className="large-title truncate">{p?.display_name ?? name}</h1>
       <div className="stack">
-        {p && !p.default && (
+        {p && (
           <div className="card">
             <div className="cell">
               <span className="cell-main cell-title">{t.plugins.enabled}</span>
@@ -335,11 +390,6 @@ export function PluginDetail({ name }: { name: string }) {
             </div>
           </dl>
         )}
-        {p?.default && (
-          <p className="section-note" style={{ marginTop: 0 }}>
-            {t.plugins.defaultLocked}
-          </p>
-        )}
       </div>
       {p?.enabled && (
         <>
@@ -355,13 +405,14 @@ export function PluginDetail({ name }: { name: string }) {
           )}
         </>
       )}
-      {p && !p.default && (
+      {p && (
         <button
           className="btn danger"
           style={{ marginTop: 24 }}
           disabled={busy}
           onClick={async () => {
-            if (await confirmDialog(t.plugins.confirmUninstall(p.display_name))) uninstall.mutate()
+            const ask = t.plugins.confirmUninstall(p.display_name) + sourceImpact(p, plugins.data?.plugins ?? [])
+            if (await confirmDialog(ask)) uninstall.mutate()
           }}
         >
           {uninstall.isPending ? <span className="spinner" /> : <Icon name="trash" size={18} />}

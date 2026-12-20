@@ -86,20 +86,27 @@ export function Hub({ hidden }: { hidden: boolean }) {
       {s && (
         <>
           <h2 className="section-title">{t.hub.platforms}</h2>
-          <div className="card">
-            {s.providers.map((p) => (
-              <div className="cell" key={p.name}>
-                <div className="cell-main">
-                  <div className="cell-title">{p.display}</div>
-                  <div className="cell-sub mono">{p.name}</div>
+          {s.providers.length === 0 ? (
+            <button className="notice" onClick={() => push('/admin/plugins')}>
+              <Icon name="alert" size={18} />
+              <span>{t.hub.noSource}</span>
+            </button>
+          ) : (
+            <div className="card">
+              {s.providers.map((p) => (
+                <div className="cell" key={p.name}>
+                  <div className="cell-main">
+                    <div className="cell-title">{p.display}</div>
+                    <div className="cell-sub mono">{p.name}</div>
+                  </div>
+                  <div className="cell-side inline">
+                    {p.default && <span className="badge accent">{t.common.default}</span>}
+                    <AuthBadge auth={p.auth} />
+                  </div>
                 </div>
-                <div className="cell-side inline">
-                  {p.default && <span className="badge accent">{t.common.default}</span>}
-                  <AuthBadge auth={p.auth} />
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
           <h2 className="section-title">{t.hub.storage}</h2>
           <dl className="card">
