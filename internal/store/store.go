@@ -51,7 +51,9 @@ type Store struct {
 }
 
 func Open(path string, gormLogger logger.Interface) (*Store, error) {
-	db, err := gorm.Open(sqlite.Open(path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"), &gorm.Config{
+	// 事务以 BEGIN IMMEDIATE 开始：先读后写的事务在升级写锁时遇到并发写入会直接报
+	// SQLITE_BUSY，busy_timeout 对这种情况不生效。
+	db, err := gorm.Open(sqlite.Open(path+"?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"), &gorm.Config{
 		Logger: gormLogger,
 	})
 	if err != nil {

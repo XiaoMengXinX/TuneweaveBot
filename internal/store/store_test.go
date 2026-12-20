@@ -169,3 +169,27 @@ func TestPluginKVCompareAndSwapConcurrentCreate(t *testing.T) {
 		t.Fatalf("concurrent value = %q, found=%v, err=%v", value, found, err)
 	}
 }
+
+// 先读后写的 KV 事务与其他写入并发时应排队等待，不能以数据库被锁失败。
+func TestPluginTransactionConcurrentWrites(t *testing.T) {
+	st := open(t, filepath.Join(t.TempDir(), "kv-tx.db"))
+	const workers, rounds = 4, 50
+	var group sync.WaitGroup
+	for w := range workers {
+		group.Go(func() {
+			for i := range rounds {
+				err := st.PluginTransaction(t.Context(), func(tx *Store) error {
+					if _, _, err := tx.PluginKVGet("test", "shared"); err != nil {
+						return err
+					}
+					return tx.PluginKVSet("test", "shared", []byte{byte(w), byte(i)})
+				})
+				if err != nil {
+					t.Errorf("worker %d round %d: %v", w, i, err)
+					return
+				}
+			}
+		})
+	}
+	group.Wait()
+}
