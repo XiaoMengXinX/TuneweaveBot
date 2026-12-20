@@ -58,7 +58,9 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 		}
 	}
 	shown := false
-	if err := a.processMusic(ctx, *ref, messageTarget(voice, sourceCommand), func(info store.SongInfo) {
+	// 歌曲回复到语音消息，点歌记录归属发送命令的人
+	target := musicTarget{origin: messageOrigin(m, sourceCommand), chatID: voice.Chat.ID, replyTo: voice.ID}
+	if err := a.processMusic(ctx, *ref, target, func(info store.SongInfo) {
 		showResult(render.RecognizeResult(info.SongName, info.SongArtists, info.SongAlbum))
 		shown = true
 	}); err != nil {
