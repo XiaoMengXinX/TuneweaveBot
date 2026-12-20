@@ -322,6 +322,11 @@ type musicFailure struct {
 func (e *musicFailure) Error() string { return e.cause.Error() }
 func (e *musicFailure) Unwrap() error { return e.cause }
 
+type musicAttempt struct {
+	ref     provider.Ref
+	refresh fetch.URLRefresh
+}
+
 type musicDelivery struct {
 	origin requestOrigin
 	onInfo func(store.SongInfo)
@@ -388,13 +393,13 @@ func (a *App) downloadOnce(ctx context.Context, ref, display provider.Ref, deliv
 		flight.song = cached
 		return cached, true, nil
 	}
-	var refresh fetch.URLRefresh
-	song, err = a.fetchMusic(ctx, ref, display, task, delivery, &refresh)
+	attempt := musicAttempt{ref: ref}
+	song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
 	if errors.Is(err, fetch.ErrRefreshURL) && ctx.Err() == nil {
 		// 临时直链遭拒后重新解析一次，沿用当前下载位和同曲请求合并。
 		a.log.Infof("%s %s 音频下载返回 HTTP 403，重新解析", ref.Provider, ref.ID)
 		task.setPhase(phaseResolving)
-		song, err = a.fetchMusic(ctx, ref, display, task, delivery, &refresh)
+		song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
 	}
 	if ctx.Err() == nil {
 		flight.failure, _ = errors.AsType[*musicFailure](err)
@@ -403,7 +408,8 @@ func (a *App) downloadOnce(ctx context.Context, ref, display provider.Ref, deliv
 	return song, false, err
 }
 
-func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *downloadTask, delivery musicDelivery, refresh *fetch.URLRefresh) (store.SongInfo, error) {
+func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display provider.Ref, task *downloadTask, delivery musicDelivery) (store.SongInfo, error) {
+	ref := attempt.ref
 	var songInfo store.SongInfo
 	status, onInfo, chatID, reply := delivery.status, delivery.onInfo, delivery.chatID, delivery.reply
 	fail := func(text string, err error) (store.SongInfo, error) {
@@ -533,8 +539,11 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *d
 			FileName: filepath.Join(filepath.Base(dir), name),
 			MaxBytes: limit,
 			Policy:   track.Download,
-			Refresh:  refresh,
+			Refresh:  &attempt.refresh,
 		}, onProgress); err != nil {
+			if data := track.Extra["retry_resolve_data"]; err == fetch.ErrRefreshURL && data != "" {
+				attempt.ref.ResolveData = data
+			}
 			if errors.Is(err, fetch.ErrTooLarge) {
 				return fail(render.UploadTooLarge, errUploadTooLarge)
 			}

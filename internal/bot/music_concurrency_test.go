@@ -116,12 +116,13 @@ func TestMusicRefreshOnForbidden(t *testing.T) {
 		retries      int
 		statuses     []int
 		wantResolves int
+		retryData    string
 	}{
-		{"new URL", 3, []int{403, 200}, 2},
-		{"still forbidden", 3, []int{403, 403}, 2},
-		{"retries disabled", 0, []int{403}, 1},
-		{"last attempt forbidden", 1, []int{500, 403}, 1},
-		{"refresh consumes retry", 2, []int{403, 500, 500}, 2},
+		{"new URL", 3, []int{403, 200}, 2, "skip-denied"},
+		{"still forbidden", 3, []int{403, 403}, 2, ""},
+		{"retries disabled", 0, []int{403}, 1, ""},
+		{"last attempt forbidden", 1, []int{500, 403}, 1, ""},
+		{"refresh consumes retry", 2, []int{403, 500, 500}, 2, "skip-denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gets, uploads atomic.Int32
@@ -170,14 +171,22 @@ func TestMusicRefreshOnForbidden(t *testing.T) {
 			p.resolveFn = func(ctx context.Context, ref provider.Ref) (*provider.Track, error) {
 				resolves++
 				path := "/denied"
+				wantData := "original"
 				if resolves == 2 {
 					path = "/fresh"
+					if tc.retryData != "" {
+						wantData = tc.retryData
+					}
 				}
-				return &provider.Track{Ref: ref, Title: path[1:], Ext: "mp3", AudioURL: srv.URL + path}, nil
+				if ref.ResolveData != wantData {
+					t.Errorf("resolve %d: got data %q, want %q", resolves, ref.ResolveData, wantData)
+				}
+				return &provider.Track{Ref: ref, Title: path[1:], Ext: "mp3", AudioURL: srv.URL + path,
+					Extra: map[string]string{"retry_resolve_data": tc.retryData}}, nil
 			}
 			setTestProvider(t, a, p)
 			a.auth.SetAvailable(p.Name(), true)
-			ref := provider.Ref{Provider: p.Name(), ID: "1"}
+			ref := provider.Ref{Provider: p.Name(), ID: "1", ResolveData: "original"}
 			song, _, err := a.downloadOnce(t.Context(), ref, ref, musicDelivery{chatID: 1, status: func(string) error { return nil }})
 			if tc.statuses[len(tc.statuses)-1] == http.StatusOK {
 				if err != nil || song.SongName != "fresh" || song.FileID != "uploaded" || uploads.Load() != 1 {
