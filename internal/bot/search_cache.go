@@ -143,7 +143,7 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 		items, _, err := a.providers.SearchLocale(shared, key.provider, key.keyword, searchFetchLimit, 0, key.locale)
 		if err != nil {
 			if errors.Is(err, provider.ErrAuthRequired) {
-				a.setLoginStatus(a.workCtx, key.provider, false, version)
+				a.setLoginStatus(key.provider, false, version)
 			}
 			return nil, err
 		}

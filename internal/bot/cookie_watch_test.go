@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +83,7 @@ auth_check = false
 		off := &monitoredGuest{fakeAuthenticator: fakeAuthenticator{name: "off"}}
 		a.auth = auth.New(p, off)
 		a.checkCredentials(a.pollCtx)
+		synctest.Wait()
 		if off.checks.Load() != 0 || a.auth.State("off") != "unknown" || !a.auth.CanDownload("guest") || a.auth.State("guest") != "guest" {
 			t.Fatal("unexpected startup state")
 		}
@@ -103,6 +105,7 @@ auth_check = false
 				t.Fatal(err)
 			}
 			a.inflight.Wait()
+			synctest.Wait()
 		}
 		set(`{"key":"auth_notify","enabled":false}`)
 		if load(true).Plugins.Settings["guest"].AuthNotifyEnabled() {
@@ -126,7 +129,7 @@ auth_check = false
 		if len(rec.messages) != 3 || p.checks.Load() != 9 {
 			t.Fatal("alert did not use known login state")
 		}
-		a.setLoginStatus(a.pollCtx, "guest", true, 0)
+		a.setLoginStatus("guest", true, 0)
 		p.fail.Store(true)
 		set(`{"key":"auth_check","enabled":true}`)
 		time.Sleep(cookieWarnInterval)
@@ -159,8 +162,8 @@ func TestLoginSupersedesPendingCheck(t *testing.T) {
 		a.checkCredentials(t.Context())
 	}()
 	<-p.started
-	if _, err := a.finishLogin(t.Context(), p, &provider.AuthState{Credential: "new"}); err != nil {
-		t.Fatal(err)
+	if ev := a.finishLogin(t.Context(), p, &provider.AuthState{Credential: "new"}); ev.state != loginSuccess {
+		t.Fatal("login failed")
 	}
 	close(p.release)
 	<-done
@@ -175,11 +178,33 @@ func TestLoginSupersedesPendingSearch(t *testing.T) {
 	setTestProvider(t, a, p)
 	a.cfg.Plugins.Settings[p.Name()] = config.PluginSettings{AuthNotify: new(false)}
 	p.searchFn = func(ctx context.Context, _ string, _, _ int) ([]provider.TrackSummary, int, error) {
-		a.setLoginStatus(ctx, p.Name(), true, 0)
+		a.setLoginStatus(p.Name(), true, 0)
 		return nil, 0, provider.ErrAuthRequired
 	}
 	_, err := a.searchTracks(t.Context(), p.Name(), "old session")
 	if err == nil || a.auth.State(p.Name()) != "ok" {
 		t.Fatal("old search reset new login")
+	}
+}
+
+func TestLoginIgnoresLegacyPersist(t *testing.T) {
+	a := newTestApp(nil)
+	p := fakeAuthenticator{name: fakeProviderName}
+	a.auth = auth.New(p)
+	a.cfgPath = filepath.Join(t.TempDir(), "config.toml")
+	const original = "[bot]\ntoken = \"example\"\n[plugins.demo]\nenabled = true\n"
+	if err := os.WriteFile(a.cfgPath, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var state provider.AuthState
+	if err := json.Unmarshal([]byte(`{"state":"success","credential":"fixture","persist":{"section":"demo","key":"cookie"}}`), &state); err != nil {
+		t.Fatal(err)
+	}
+	if ev := a.finishLogin(t.Context(), p, &state); ev.state != loginSuccess {
+		t.Fatal("legacy login failed")
+	}
+	got, err := os.ReadFile(a.cfgPath)
+	if err != nil || string(got) != original {
+		t.Fatal("login changed the config file")
 	}
 }

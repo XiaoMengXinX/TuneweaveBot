@@ -141,6 +141,9 @@ func writeResponse(m api.Module, state *instanceState, respPtr, respCap uint32, 
 }
 
 func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []byte) ([]byte, error) {
+	if s.kv == nil && strings.HasPrefix(name, "kv.") {
+		return nil, errors.New("KV requires a validated plugin manifest")
+	}
 	var in struct {
 		Level   string `json:"level"`
 		URL     string `json:"url"`

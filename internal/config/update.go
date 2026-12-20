@@ -29,30 +29,15 @@ func pluginHeader(name string) string {
 	return "[plugins." + name + "]"
 }
 
-// UpdatePluginValue 修改 [plugins.<section>] 段内的某个字符串键。
-func UpdatePluginValue(path, section, key, value string) error {
-	return updatePluginLiteral(path, section, key, value)
-}
-
-// SetPluginBool 写入宿主管理的插件开关。
-func SetPluginBool(path, name, key string, enabled bool) error {
-	return updatePluginLiteral(path, name, key, enabled)
-}
-
-// updatePluginLiteral 把 [plugins.<section>] 段内的键设为给定的 TOML 字面量，缺键时插到段首，缺段时新建，
-// 其余行（含注释）原样保留，原子写入。
-func updatePluginLiteral(path, section, key string, value any) error {
+// SetPluginBool 写入宿主管理的插件开关，保留原文件的注释和引号。
+func SetPluginBool(path, section, key string, value bool) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	literal := fmt.Sprint(value)
-	if str, ok := value.(string); ok {
-		literal = strconv.Quote(str)
-	}
-
+	literal := strconv.FormatBool(value)
 	insert, r, err := pluginPosition(data, section, key)
 	if err != nil {
 		return err

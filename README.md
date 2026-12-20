@@ -79,11 +79,10 @@ token = "YOUR_BOT_TOKEN"
 admin = [123456]           # 管理员用户 ID
 
 [plugins.netease]          # 每个插件一个配置段
-music_u = ""               # 可留空，之后用 /login 登录；下载无损需 VIP
 level = "hires"            # 优先音质，无权限时自动降级
 ```
 
-每个插件段里的 `enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy` 由 bot 解释，其余键原样传给插件：`enabled = false`
+每个插件段里的 `enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy` 由 bot 解释，旧版登录字段由宿主按下文规则迁移，其余键传给插件：`enabled = false`
 停用该插件；`instances` 与 `memory_mb` 覆盖 `[plugins]` 中的同名设置；`proxy` 让该插件的接口请求单独走一个代理（如 `socks5://127.0.0.1:1080`）。代理只用于插件的接口请求，
 音频与封面下载不经过它。
 
@@ -228,6 +227,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 | 命令 | 说明 |
 | --- | --- |
 | `/login [provider] [mode]` | 私聊中选择登录平台，也可用 `/login qq` 直接登录。加 `token` 提交凭据 |
+| `/logout <provider>` | 私聊中退出指定平台的共享账号，例如 `/logout ytm` |
 | `/reload` | 等当前任务完成后重载配置与插件 |
 | `/checkupdate` | 检查插件更新 |
 | `/plugin [插件名]` | 查看插件列表和内存，点名称看详情，点按钮启用或停用。带已启用的插件名或短代码时显示manifest |
@@ -238,7 +238,13 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 ## 📖 说明
 
-**登录**由管理员在私聊或面板操作。网易云音乐、QQ音乐和YouTube Music可匿名使用，歌曲和音质受平台权限限制。Spotify未登录时可使用下方的备用音源。已缓存歌曲仍可发送。网易云音乐会优先读取插件KV中保存的登录凭据，因此配置中的 `music_u` 留空时也可能已登录。
+**登录**由管理员在私聊或面板操作。网易云音乐、QQ音乐和YouTube Music可匿名使用，歌曲和音质受平台权限限制。Spotify未登录时可使用下方的备用音源。已缓存歌曲仍可发送。
+
+网易云音乐、QQ音乐、Spotify和YouTube Music的登录凭据保存在SQLite的插件KV中。登录和续期只更新数据库。请限制数据库和备份的访问权限，使用Docker时持久化挂载数据目录。Telegram Bot Token仍可通过 `TUNEWEAVE_BOT_TOKEN` 或 `[bot] token` 设置。
+
+**从旧版升级**时，宿主仅在数据库缺少主凭据键时导入该插件原有的 `music_u`、`cookie` 或 `sp_dc`。数据库已有凭据时优先使用数据库中的账号。如果曾手动修改QQ音乐或Spotify的配置，升级后请核对当前账号。旧配置文件保留原值，确认登录有效后可删除旧字段，避免明文留在配置和备份中。更换账号请重新登录。
+
+**退出登录**可在管理面板的登录页操作，也可以私聊发送 `/logout <provider>`。Bot清除该平台的本地凭据及关联令牌，保留歌曲缓存和其他平台会话。退出对所有用户生效。数据库保留空凭据，重启时跳过旧配置导入。删除数据库会同时删除这一记录。
 
 在 `/plugin` 或面板的插件列表中选择平台，可分别切换以下两项。设置写回该插件的配置段并立即生效。
 

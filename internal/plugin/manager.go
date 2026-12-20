@@ -134,8 +134,12 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 
 	providers := make([]provider.Provider, 0, len(m.order))
 	var authenticators []provider.Authenticator
+	var pending []*Plugin
 	for _, name := range m.order {
 		p := m.plugins[name]
+		if len(p.legacy) > 0 {
+			pending = append(pending, p)
+		}
 		if p.manifest.has("provider") {
 			providers = append(providers, &ProviderAdapter{plugin: p})
 		}
@@ -149,6 +153,11 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 	m.registry, err = provider.NewRegistry(defaultName, providers...)
 	if err != nil {
 		return err
+	}
+	if len(pending) > 0 {
+		if err := m.runtime.importCredentials(ctx, pending...); err != nil {
+			return err
+		}
 	}
 	m.auths = auth.New(authenticators...)
 	for _, p := range m.plugins {
@@ -329,7 +338,7 @@ func (m *Manager) ConfigSchemas() []PluginConfigSchema {
 			DisplayName: p.manifest.DisplayName,
 			HasAuth:     p.manifest.has("auth"),
 			AuthNotify:  p.manifest.AuthNotify,
-			Fields:      p.manifest.ConfigSchema,
+			Fields:      p.manifest.configFields(),
 		})
 	}
 	return out

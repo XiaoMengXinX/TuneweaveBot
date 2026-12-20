@@ -19,6 +19,7 @@ import (
 	"github.com/skip2/go-qrcode"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/auth"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
@@ -247,4 +248,36 @@ func TestLoginConfirmationStopsPolling(t *testing.T) {
 			t.Fatalf("polls=%d, state=%q", p.polls, result.state)
 		}
 	})
+}
+
+type logoutProbe struct {
+	fakeAuthenticator
+	err   error
+	calls int
+}
+
+func (*logoutProbe) CanLogout() bool                { return true }
+func (p *logoutProbe) Logout(context.Context) error { p.calls++; return p.err }
+
+func TestLogout(t *testing.T) {
+	a := newTestApp(nil)
+	p := &logoutProbe{fakeAuthenticator: fakeAuthenticator{name: fakeProviderName}}
+	a.auth = auth.New(p)
+	a.cfg.Plugins.Settings[p.name] = config.PluginSettings{AuthNotify: new(false)}
+	a.auth.SetAvailable(p.name, true)
+	a.loginMu.Lock()
+	err := a.logout(t.Context(), p.name)
+	a.loginMu.Unlock()
+	if err == nil || p.calls != 0 {
+		t.Fatal("logout raced active login")
+	}
+	p.err = provider.ErrUnsupported
+	if err := a.logout(t.Context(), p.name); err == nil || !a.auth.Available(p.name) {
+		t.Fatal("failed logout cleared status")
+	}
+	p.err = nil
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/logout", strings.NewReader(`{"provider":"`+p.name+`"}`))
+	if _, err := a.apiLogout(req, webapp.User{ID: 42}); err != nil || a.auth.Available(p.name) || p.calls != 2 {
+		t.Fatalf("logout failed: %v", err)
+	}
 }

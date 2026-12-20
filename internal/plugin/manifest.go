@@ -24,6 +24,7 @@ type Manifest struct {
 	ABI              int           `json:"abi"`
 	Code             string        `json:"code"`
 	Capabilities     []string      `json:"capabilities"`
+	CredentialKeys   []string      `json:"credential_keys,omitempty"`
 	AuthRequired     bool          `json:"auth_required"`
 	AuthNotify       *bool         `json:"auth_notify,omitempty"`
 	AuthFallback     string        `json:"auth_fallback,omitempty"` // 登录失效时用于搜索和匹配同一首歌的 provider
@@ -118,6 +119,17 @@ func (m *Manifest) validate() error {
 			}
 		default:
 			return fmt.Errorf("插件 %s 的命令 %q 类型 %q 不受支持", m.Name, cmd.Name, cmd.Type)
+		}
+	}
+	if m.CredentialKeys == nil {
+		m.CredentialKeys = m.legacyCredentialKeys()
+	}
+	if len(m.CredentialKeys) > 0 && !m.has("auth") {
+		return fmt.Errorf("插件 %s 声明登录凭据需要auth能力", m.Name)
+	}
+	for i, key := range m.CredentialKeys {
+		if key == "" || slices.Contains(m.CredentialKeys[:i], key) {
+			return fmt.Errorf("插件 %s 的登录凭据键为空或重复", m.Name)
 		}
 	}
 	seenKeys := make(map[string]bool, len(m.ConfigSchema))

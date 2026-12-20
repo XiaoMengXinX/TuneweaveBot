@@ -125,7 +125,7 @@ const (
 	AuthExpired = "expired"
 )
 
-// Persist 让宿主把凭据写回配置文件的 [plugins.<Section>] <Key>。
+// Deprecated: 仅兼容旧版ABI v2插件。新宿主忽略此字段，由Apply保存凭据到插件KV。
 type Persist struct {
 	Section string `json:"section"`
 	Key     string `json:"key"`
@@ -153,6 +153,8 @@ type Manifest struct {
 	UpdateURL  string `json:"update_url,omitempty"`
 	VersionURL string `json:"version_url,omitempty"`
 	Code       string `json:"code"` // ^[a-z0-9]{1,8}$，用于 Telegram 回调参数
+	// CredentialKeys 首项为Apply写入的主凭据KV键，后续为退出登录时清除的关联键。
+	CredentialKeys []string `json:"credential_keys,omitempty"`
 	// AuthRequired 为 true 时，未登录会暂停该插件的下载。
 	AuthRequired bool `json:"auth_required"`
 	// AuthNotify 指定未登录时是否默认提醒管理员。nil 表示默认开启，宿主配置优先。

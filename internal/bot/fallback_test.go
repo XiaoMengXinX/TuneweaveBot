@@ -84,7 +84,7 @@ func TestLoginFallback(t *testing.T) {
 	if cached, ok := a.cachedSearch(src.Name(), "query"); !ok || cached[0].Provider != dst.Name() {
 		t.Fatal("panel cache did not switch to alternate")
 	}
-	a.setLoginStatus(ctx, src.Name(), true, 0)
+	a.setLoginStatus(src.Name(), true, 0)
 	if cached, ok := a.cachedSearch(src.Name(), "query"); !ok || cached[0].Provider != src.Name() {
 		t.Fatal("original cache unavailable after login")
 	}

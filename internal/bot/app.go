@@ -269,6 +269,7 @@ func (a *App) registerHandlers(tg *tgb.Bot) {
 	register("checkupdate", a.handleCheckUpdate, a.adminOnly)
 	register("plugin", a.handlePlugin, a.adminOnly)
 	register("login", a.handleLogin, a.adminOnly)
+	register("logout", a.handleLogout, a.adminOnly)
 	register("setcachechat", a.handleSetCacheChat, a.adminOnly)
 
 	// 插件声明的命令（/netease、/program 等）由 manifest 决定，不写死在宿主

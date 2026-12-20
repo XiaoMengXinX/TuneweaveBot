@@ -128,8 +128,8 @@ type AuthSubmitter interface {
 // Plugin 是插件的全部内容，未使用的能力留空。
 type Plugin struct {
 	Manifest Manifest
-	// Init 在每个实例创建后调用一次，用于读取配置和凭据。credential 是宿主记录的
-	// 最近一次登录凭据，没有时为空。
+	// Init 在每个实例创建后调用一次，用于读取配置和凭据。声明CredentialKeys时，
+	// credential取自主凭据KV键，否则为进程内最近一次登录凭据。
 	Init       func(c *Context, credential string) error
 	Provider   Provider
 	Recognizer Recognizer

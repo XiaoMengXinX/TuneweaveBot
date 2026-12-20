@@ -16,8 +16,18 @@ type session struct {
 func init() {
 	s := &session{}
 	pluginsdk.Register(pluginsdk.Plugin{
-		Manifest: pluginsdk.Manifest{Name: "session", DisplayName: "Session", Code: "session"},
-		Init: func(_ *pluginsdk.Context, credential string) error {
+		Manifest: pluginsdk.Manifest{Name: "session", DisplayName: "Session", Code: "session",
+			CredentialKeys: []string{"credential", "access_token"},
+			ConfigSchema:   []pluginsdk.ConfigField{{Key: "credential", Type: "string", Secret: true}, {Key: "quality", Type: "string"}},
+		},
+		Init: func(c *pluginsdk.Context, credential string) error {
+			var cfg struct{ Credential string }
+			if err := c.Config(&cfg); err != nil {
+				return err
+			}
+			if cfg.Credential != "" {
+				return fmt.Errorf("unexpected config credential")
+			}
 			s.credential = credential
 			return nil
 		},

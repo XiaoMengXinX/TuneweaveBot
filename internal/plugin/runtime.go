@@ -285,7 +285,8 @@ type Plugin struct {
 	memoryMB     int    // 单个实例的内存上限
 	recycleAt    uint64 // 常驻实例的内存超过这个字节数时换成新实例
 	config       json.RawMessage
-	httpClient   *http.Client // http.request 用，设置了插件代理时与 Runtime 的不同
+	legacy       []json.RawMessage // 仅在启动期间保存旧配置中待导入的凭据
+	httpClient   *http.Client      // http.request 用，设置了插件代理时与 Runtime 的不同
 	allowedHosts []string
 	mediaCapable bool
 	pool         chan *instance // 每个位置对应一个实例，nil 表示下次取用时重建
@@ -304,11 +305,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	if err != nil {
 		return nil, err
 	}
-	config := settings.Config
-	if len(config) == 0 {
-		config = json.RawMessage(`{}`)
-	}
-	p := &Plugin{runtime: r, config: config, path: wasmPath, httpClient: r.httpClient, memoryMB: settings.MemoryMB}
+	p := &Plugin{runtime: r, path: wasmPath, httpClient: r.httpClient, memoryMB: settings.MemoryMB}
 	if p.memoryMB == 0 {
 		p.memoryMB = r.cfg.MemoryMB
 	}
@@ -328,11 +325,12 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	p.allowedHosts = manifest.HTTPAllowedHosts
 	p.mediaCapable = manifest.has("media")
 	probe.state.plugin = manifest.Name
+	probe.state.kv = r.store
 	probe.state.allowedHosts = p.allowedHosts
 	probe.state.mediaCapable = p.mediaCapable
 	probe.state.mediaProbeHosts = manifest.MediaProbeHosts
 
-	if err := r.initInstance(ctx, probe, ""); err != nil {
+	if err := p.initFirst(ctx, probe, settings.Config); err != nil {
 		r.discard(ctx, probe)
 		_ = p.engine.Close(ctx)
 		return nil, err
@@ -457,7 +455,6 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 	state := &instanceState{
 		plugin:          pluginName,
 		config:          p.config,
-		kv:              r.store,
 		allowedHosts:    hosts,
 		mediaProbeHosts: p.manifest.MediaProbeHosts,
 		maxHTTPBytes:    r.cfg.HTTPMaxBytes,
@@ -467,6 +464,9 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		mediaDir:        r.cfg.MediaDir,
 		scratchDir:      r.cfg.ScratchDir,
 		downloader:      r.downloader,
+	}
+	if p.manifest.Name != "" {
+		state.kv = r.store
 	}
 	r.states.Store(name, state)
 	// wazero 默认的时钟与随机源都是固定的假值，插件要靠真实时间判断 token 是否过期。
@@ -500,7 +500,16 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 	return &instance{module: module, state: state, name: name}, nil
 }
 
-func (r *Runtime) initInstance(ctx context.Context, inst *instance, credential string) error {
+func (p *Plugin) initInstance(ctx context.Context, inst *instance) error {
+	r := p.runtime
+	credential := p.credential
+	if keys := p.manifest.CredentialKeys; len(keys) > 0 {
+		value, _, err := r.store.PluginKVGet(p.manifest.Name, keys[0])
+		if err != nil {
+			return err
+		}
+		credential = string(value)
+	}
 	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
 	defer cancel()
 	if err := inst.call(callCtx, "init", map[string]string{"credential": credential}, nil, nil); err != nil {
@@ -517,7 +526,7 @@ func (p *Plugin) newInstance(ctx context.Context) (*instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.initInstance(ctx, inst, p.credential); err != nil {
+	if err := p.initInstance(ctx, inst); err != nil {
 		r.discard(context.Background(), inst)
 		return nil, err
 	}
@@ -656,19 +665,9 @@ func (p *Plugin) broadcastCredential(ctx context.Context, credential string) err
 		instances = append(instances, inst)
 	}
 
-	payload := map[string]string{"credential": credential}
 	err := p.runtime.store.PluginTransaction(ctx, func(tx *store.Store) error {
 		for _, inst := range instances {
-			inst.state.kv = tx
-			err := inst.call(ctx, "auth.apply", payload, nil, nil)
-			inst.state.kv = p.runtime.store
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if pe, ok := errors.AsType[*pluginError](err); ok {
-				return mapError(pe)
-			}
-			if err != nil {
+			if err := inst.apply(ctx, tx, credential); err != nil {
 				return err
 			}
 		}
@@ -682,7 +681,9 @@ func (p *Plugin) broadcastCredential(ctx context.Context, credential string) err
 		}
 		return err
 	}
-	p.credential = credential
+	if len(p.manifest.CredentialKeys) == 0 {
+		p.credential = credential
+	}
 	return nil
 }
 

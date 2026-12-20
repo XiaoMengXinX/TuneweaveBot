@@ -55,7 +55,6 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 	return &pluginsdk.AuthState{
 		State:      pluginsdk.AuthSuccess,
 		Credential: token,
-		Persist:    &pluginsdk.Persist{Section: "netease", Key: "music_u"},
 	}, nil
 }
 
@@ -76,7 +75,6 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 			State:      pluginsdk.AuthSuccess,
 			Credential: musicU,
 			Nickname:   nickname,
-			Persist:    &pluginsdk.Persist{Section: "netease", Key: "music_u"},
 		}, nil
 	}
 	return &pluginsdk.AuthState{State: pluginsdk.AuthWaiting}, nil

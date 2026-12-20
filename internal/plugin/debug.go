@@ -20,6 +20,11 @@ func Call(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *logrus.L
 		return nil, err
 	}
 	defer p.Close(ctx)
+	if len(p.legacy) > 0 {
+		if err := runtime.importCredentials(ctx, p); err != nil {
+			return nil, err
+		}
+	}
 	out := json.RawMessage("null")
 	err = p.call(ctx, action, payload, blob, &out)
 	return out, err

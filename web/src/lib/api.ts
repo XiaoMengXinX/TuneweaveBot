@@ -214,11 +214,10 @@ export interface LoginSession {
   expires_at: number
   state: 'waiting' | 'scanned' | 'success' | 'failed' | 'expired' | 'cancelled' | 'reloading' | 'check_failed'
   nickname: string
-  note: string
 }
 
 export interface LoginState {
-  providers: { name: string; display: string; known: boolean; available: boolean; required: boolean }[]
+  providers: { name: string; display: string; known: boolean; available: boolean; required: boolean; can_logout: boolean }[]
   session: LoginSession | null
   busy: boolean
 }

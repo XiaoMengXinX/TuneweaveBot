@@ -309,11 +309,7 @@ func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key,
 	if state.State != provider.AuthSuccess {
 		return loginEvent{state: loginFailed}
 	}
-	note, err := a.finishLogin(ctx, auth, state)
-	if err != nil {
-		return loginEvent{state: loginFailed, note: note}
-	}
-	return loginEvent{state: loginSuccess, nickname: state.Nickname, note: note}
+	return a.finishLogin(ctx, auth, state)
 }
 
 // 登录会话的状态；waiting 与 scanned 之外都是终态。
@@ -332,8 +328,7 @@ const (
 type loginEvent struct {
 	state    string
 	nickname string
-	note     string // 配置写回失败等附加说明
-	remain   int    // waiting：二维码剩余有效秒数
+	remain   int // waiting：二维码剩余有效秒数
 }
 
 func (e loginEvent) terminal() bool { return e.state != loginWaiting && e.state != loginScanned }
@@ -344,9 +339,9 @@ func (e loginEvent) text() string {
 	case loginScanned:
 		return render.LoginScanned(e.nickname)
 	case loginSuccess:
-		return render.LoginOK(e.nickname) + render.Escape(e.note)
+		return render.LoginOK(e.nickname)
 	case loginFailed:
-		return render.LoginFailed + render.Escape(e.note)
+		return render.LoginFailed
 	case loginExpired:
 		return render.LoginExpired
 	case loginCancelled:
@@ -521,12 +516,7 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 				if state.Nickname == "" {
 					state.Nickname = scannedNick
 				}
-				note, err := a.finishLogin(ctx, auth, state)
-				if err != nil {
-					report(loginEvent{state: loginFailed, note: note})
-					return
-				}
-				report(loginEvent{state: loginSuccess, nickname: state.Nickname, note: note})
+				report(a.finishLogin(ctx, auth, state))
 				return
 			case provider.AuthExpired:
 				report(loginEvent{state: loginExpired})

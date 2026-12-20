@@ -20,6 +20,7 @@ func (a *App) setupCommands(ctx context.Context, tg *tgb.Bot) {
 	}
 	adminOnly := []models.BotCommand{
 		{Command: "login", Description: "选择音乐平台并登录"},
+		{Command: "logout", Description: "退出指定音乐平台的登录"},
 		{Command: "rmcache", Description: "清除歌曲缓存"},
 		{Command: "reload", Description: "重载配置与插件"},
 		{Command: "checkupdate", Description: "检查插件更新"},

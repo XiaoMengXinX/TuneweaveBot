@@ -115,6 +115,7 @@ func (a *App) webHandler() http.Handler {
 	admin("DELETE /api/admin/cache/{id}", a.apiCacheDelete)
 	admin("GET /api/admin/login", a.apiLoginState)
 	admin("POST /api/admin/login", a.apiLoginBegin)
+	admin("POST /api/admin/logout", a.apiLogout)
 	admin("POST /api/admin/login/token", a.apiLoginToken)
 	admin("DELETE /api/admin/login", a.apiLoginCancel)
 	admin("GET /api/admin/plugins", a.apiPlugins)

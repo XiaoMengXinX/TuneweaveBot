@@ -30,13 +30,10 @@ bash build-plugins.sh
 
 ```toml
 [plugins.netease]
-music_u = ""       # 网易云登录 Cookie 里的 MUSIC_U；留空可用 /login 登录
 level = "hires"    # 优先音质，账号无权限时自动降级
 proxy = ""         # 网易云接口请求单独使用的代理，留空沿用 [plugins] proxy
 ```
 
-- `music_u`：可留空，用 `/login netease` 扫码或 `/login netease token` 提交 cookie 登录；
-  登录后持久化到 KV，优先级高于配置文件。
 - `level`：`standard`/`higher`/`lossless`/`hires`/`jyeffect`（高清环绕声）/`sky`（沉浸环绕声）/
   `jymaster`（超清母带）。账号无权限的音质自动降级。
 - `proxy`：由宿主解释，支持 `http`/`https`/`socks5`/`socks5h`，如 `socks5://127.0.0.1:1080`。
@@ -49,7 +46,7 @@ proxy = ""         # 网易云接口请求单独使用的代理，留空沿用 [
 - 不带参数：用网易云音乐App扫码，3分钟内确认。
 - `token`：回复Bot的提示消息，只发送Cookie中 `MUSIC_U` 的值。
 
-两种方式成功后都把 MUSIC_U 写回 `[plugins.netease] music_u` 并存入 KV，重启自动复用。
+登录成功后，插件将MUSIC_U保存到数据库。宿主在数据库缺少凭据时导入旧配置的 `music_u`。使用 `/logout netease` 清除会话，重启后继续使用访客身份。
 凭据缺失或确认失效时，插件匿名访问公开歌曲，宿主默认提醒管理员。可在插件详情或配置中分别设置登录检测 `auth_check` 和掉登录提醒 `auth_notify`。登录状态检查遇到限流或接口异常时，宿主保留当前状态，等待下次检查。
 
 ## 能力

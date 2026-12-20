@@ -4,7 +4,7 @@ import { Icon } from '../../components/Icon'
 import { toast } from '../../components/Toast'
 import { CellSkeleton, ErrorState } from '../../components/ui'
 import { del, get, post, type LoginSession, type LoginState } from '../../lib/api'
-import { haptic, openLink, useMainButton } from '../../lib/telegram'
+import { confirmDialog, haptic, openLink, useMainButton } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
 
 
@@ -37,6 +37,21 @@ export function Login() {
     onError: (error) => toast.error(error),
   })
 
+  const refreshAuth = useCallback(() => {
+    client.invalidateQueries({ queryKey: ['admin', 'status'] })
+    client.invalidateQueries({ queryKey: ['admin', 'plugins'] })
+  }, [client])
+
+  const logout = useMutation({
+    mutationFn: (provider: string) => post<LoginState>('/admin/logout', { provider }),
+    onSuccess: (state) => {
+      setState(state)
+      setWatching(null)
+      refreshAuth()
+    },
+    onError: (error) => toast.error(error),
+  })
+
   // 会话进入终态时给出触感反馈并刷新登录状态
   const session = login.data?.session ?? null
   const lastState = useRef<string | null>(null)
@@ -45,12 +60,13 @@ export function Login() {
     if (active(session)) setWatching(session.id)
     const key = session.id + session.state
     if (lastState.current && lastState.current !== key && !active(session)) {
-      if (session.state === 'success') haptic.success()
-      else haptic.error()
-      client.invalidateQueries({ queryKey: ['admin', 'status'] })
+      if (session.state === 'success') {
+        haptic.success()
+        refreshAuth()
+      } else haptic.error()
     }
     lastState.current = key
-  }, [session, client])
+  }, [session, refreshAuth])
 
   const data = login.data
   const shown = session && (active(session) || session.id === watching) ? session : null
@@ -84,6 +100,7 @@ export function Login() {
           )}
           {data!.providers.map((p) => {
             const guest = !p.required && !p.available
+            const disabled = data!.busy || begin.isPending || logout.isPending
             const pending = begin.isPending && begin.variables.provider === p.name
             return (
               <div className="card" key={p.name}>
@@ -100,7 +117,7 @@ export function Login() {
                 <div className="btn-row" style={{ padding: '4px 14px 14px' }}>
                   <button
                     className="btn primary"
-                    disabled={data!.busy || begin.isPending}
+                    disabled={disabled}
                     onClick={() => begin.mutate({ provider: p.name, mode: '' })}
                   >
                     {pending && begin.variables.mode === '' && <span className="spinner" />}
@@ -108,13 +125,26 @@ export function Login() {
                   </button>
                   <button
                     className="btn"
-                    disabled={data!.busy || begin.isPending}
+                    disabled={disabled}
                     onClick={() => begin.mutate({ provider: p.name, mode: 'token' })}
                   >
                     {pending && begin.variables.mode === 'token' && <span className="spinner" />}
                     {t.login.withToken}
                   </button>
                 </div>
+                {p.can_logout && (
+                  <div style={{ padding: '0 14px 14px' }}>
+                    <button
+                      className="btn danger"
+                      disabled={disabled}
+                      onClick={async () => {
+                        if (await confirmDialog(t.login.confirmLogout(p.display))) logout.mutate(p.name)
+                      }}
+                    >
+                      {t.login.logout}
+                    </button>
+                  </div>
+                )}
               </div>
             )
           })}
@@ -149,7 +179,6 @@ function SessionPanel({ session, display, onDone }: { session: LoginSession; dis
           <Icon name={ok ? 'check' : 'alert'} size={18} />
           <span>
             {ok ? t.login.success(display, session.nickname) : t.login.results[session.state]}
-            {session.note && <span style={{ whiteSpace: 'pre-line' }}>{session.note}</span>}
           </span>
         </div>
         <button className="btn" onClick={onDone}>

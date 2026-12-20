@@ -246,17 +246,11 @@ func (a *App) setPluginAuth(name, key string, enabled bool, userID int64) error 
 		settings.AuthNotify = &enabled
 	}
 	a.cfg.Plugins.Settings[section] = settings
-	notice := a.loginNotice(name, w)
+	a.updateLoginNotice(name, w)
 	a.warnMu.Unlock()
 	a.log.Printf("管理员 %d 设置插件 %s %s = %t", userID, name, key, enabled)
-	if recheck || notice != "" {
-		a.goInflight(func(context.Context) {
-			if recheck {
-				a.checkCredential(a.pollCtx, name)
-			} else {
-				a.notifyAdmins(a.pollCtx, notice, nil)
-			}
-		})
+	if recheck {
+		a.goInflight(func(context.Context) { a.checkCredential(a.pollCtx, name) })
 	}
 	return nil
 }

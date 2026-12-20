@@ -39,13 +39,19 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 		Known     bool   `json:"known"`
 		Available bool   `json:"available"`
 		Required  bool   `json:"required"`
+		CanLogout bool   `json:"can_logout"`
 	}
 	names := a.auth.Names()
 	providers := make([]authDTO, 0, len(names))
 	for _, name := range names {
 		auth, _ := a.auth.Get(name)
 		state := a.auth.State(name)
-		providers = append(providers, authDTO{Name: name, Display: a.providerDisplay(name), Available: state == "ok", Known: state != "unknown", Required: auth.Required()})
+		session, ok := auth.(logoutAuth)
+		providers = append(providers, authDTO{
+			Name: name, Display: a.providerDisplay(name),
+			Available: state == "ok", Known: state != "unknown",
+			Required: auth.Required(), CanLogout: ok && session.CanLogout(),
+		})
 	}
 
 	var session map[string]any
@@ -62,7 +68,6 @@ func (a *App) apiLoginState(r *http.Request, user webapp.User) (any, error) {
 			"expires_at": s.expiresAt.Unix(),
 			"state":      s.event.state,
 			"nickname":   s.event.nickname,
-			"note":       s.event.note,
 		}
 	}
 	a.web.loginMu.Unlock()

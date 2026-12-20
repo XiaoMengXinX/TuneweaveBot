@@ -115,7 +115,7 @@ Go runtime 会在接近上限前加紧回收；超出上限的分配会使实例
 
 - **并发**：同一池内的实例并行处理不同调用；池满时调用方排队。
 - **自愈**：实例 panic、trap、超时或 OOM 时，宿主丢弃该实例并重建，重建时会重新
-  执行 `init`（并重放最近一次登录凭据，见 §6）。
+  执行 `init`（凭据来源见 §6）。
 - **隔离**：KV 与 `config.get` 都按插件名隔离，插件之间互不可见。
 
 因此插件代码应当是**无状态可重入**的：把会话状态放进 KV，而不是包级变量。包级变量
@@ -189,7 +189,7 @@ host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并
 | `Manifest.Media = true` | 使用 `Context.OpenMedia` / `DownloadToScratch` | media（见 §9） |
 
 能力相互独立，只有**默认 provider** 必须具备 `provider` 能力。`Init` 可选，在每个实例创建时
-调用一次，参数 `credential` 是最近一次登录得到的凭据（没有时为空）。
+调用一次，参数 `credential` 为当前凭据，缺省为空。
 
 `Provider` 的值还可以实现下面的可选接口，没实现的 action 由 SDK 返回 `unsupported`：
 
@@ -250,9 +250,9 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
   "resources": {"instances": 1},
   "http_allowed_hosts": ["example.com"],
   "link_hosts": ["example.com"],
+  "credential_keys": ["token", "expired"],
   "config_schema": [
-    {"key": "token", "type": "string", "default": "", "secret": true,
-     "comment": "登录凭据，可用 /login 获取"}
+    {"key": "timeout", "type": "int", "default": 20, "comment": "请求超时秒数"}
   ]
 }
 ```
@@ -341,9 +341,11 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 - `AuthChallenge.ExpiresIn` 指定二维码或链接的有效秒数，默认180秒。
 - `Poll`（二维码、链接）返回 `AuthState`。等待确认时使用 `AuthWaiting` 或 `AuthScanned`，成功时返回 `AuthSuccess`，过期时返回 `AuthExpired`。确认后需要重新登录时，返回 `CodeAuthRequired` 结束轮询，避免重复兑换一次性票据。
 - `Submit`（token）返回同样的 `AuthState`。凭据无效时返回 `AuthExpired`。
-- 成功时填 `Credential`（宿主广播给池内所有实例）、可选 `Nickname`，以及可选
-  `Persist{Section, Key}` 让宿主把凭据写回 `[plugins.<section>] <key>`。
-- `Apply` 在已有调用结束后独占插件，依次更新每个常驻实例。所有实例的KV写入在同一事务中提交。任一实例失败时宿主回滚KV并丢弃本轮实例。新实例的 `Init` 会收到最近一次成功广播的 `credential`，优先使用它；重启后从配置或KV恢复。
+- 成功时填 `Credential` 和可选的 `Nickname`。宿主忽略旧版 `Persist` 字段。仅依赖 `Persist` 的旧插件需要在 `Apply` 中写入KV，才能在重启后恢复登录。
+- 支持退出登录的插件在 `Manifest.CredentialKeys` 中声明登录相关的KV键。例如 `[]string{"cookie", "expired"}` 的首项存放主凭据，其余项是本次会话的关联数据。只列出需要在退出时清除的键。
+- `Apply` 在已有调用结束后独占插件，更新实例内存并将规范化的凭据写到主键。所有常驻实例的KV写入在同一事务中提交。任一实例失败时宿主回滚并丢弃本轮实例。宿主每次创建实例时都从主键读取最新值交给 `Init`。未声明主键的插件沿用进程内广播，负责自行从KV恢复。
+- 读取manifest期间，宿主提供空配置并禁止访问KV。主键名也用于读取旧配置，匹配时忽略大小写。宿主从配置模板及 `config.get` 中排除该字段。数据库中没有主键且旧配置有值时，宿主在全部插件初始化和注册校验完成后，通过 `Apply` 将旧凭据导入所有常驻实例。各插件的导入在同一事务中完成。插件应支持空凭据初始化。
+- 退出登录时宿主独占插件，在同一事务内将主键设为空值、删除其余登录键，随后释放常驻实例。主键留空可阻止旧配置再次导入。
 
 ---
 

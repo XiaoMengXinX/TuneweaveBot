@@ -82,7 +82,7 @@ function activeProviders() {
 
 function loginState(): T.LoginState {
   const providers = activeProviders().filter((p) => p.auth !== 'none').map((p) => ({
-    name: p.name, display: p.display, known: p.auth !== 'unknown', available: p.auth === 'ok', required: p.name === 'spotify',
+    name: p.name, display: p.display, known: p.auth !== 'unknown', available: p.auth === 'ok', required: p.name === 'spotify', can_logout: true,
   }))
   return { providers, session: login, busy: false }
 }
@@ -140,7 +140,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
   const route = `${method} ${path}`
   const data = body as Record<string, never>
 
-  if (route.startsWith('GET /admin') && !isAdmin) throw new ApiError(403, '需要管理员权限')
+  if (path.startsWith('/admin/') && !isAdmin) throw new ApiError(403, '需要管理员权限')
 
   switch (route) {
     case 'GET /me':
@@ -257,6 +257,12 @@ export async function handle(method: string, url: string, body: unknown): Promis
       )
     case 'GET /admin/login':
       return loginState()
+    case 'POST /admin/logout': {
+      const plugin = plugins.find((p) => p.name === data.provider)
+      if (plugin) plugin.auth = plugin.name === 'spotify' ? 'expired' : 'guest'
+      if (login?.provider === data.provider) login = null
+      return loginState()
+    }
     case 'POST /admin/login': {
       const token = data.mode === 'token'
       login = {
@@ -268,7 +274,6 @@ export async function handle(method: string, url: string, body: unknown): Promis
         expires_at: Math.floor(Date.now() / 1000) + 180,
         state: 'waiting',
         nickname: '',
-        note: '',
       }
       if (!token) {
         // 演示扫码流程：先变为已扫码，再登录成功

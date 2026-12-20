@@ -56,6 +56,8 @@ var (
 	msgCacheChatPersist = webText{"配置文件写入失败，本次设置已生效，重启后将失效", "Saved for now, but the config file could not be written; the setting will be lost on restart"}
 	msgBadDate          = webText{"日期格式错误", "Invalid date"}
 	msgLoginUnsupported = webText{render.LoginUnsupported, "This platform does not support login"}
+	msgNoLogout         = webText{"当前平台不支持退出登录", "This platform does not support signing out"}
+	msgLogoutFailed     = webText{"退出登录失败，请稍后重试", "Could not sign out. Try again later."}
 	msgLoginBusy        = webText{render.LoginBusy, "Another login session is in progress"}
 	msgLoginBeginFailed = webText{render.LoginKeyFailed, "Failed to start login, please try again later"}
 	msgLoginNoSession   = webText{"当前没有进行中的登录会话", "No login session in progress"}

@@ -439,7 +439,7 @@ func (a *App) fetchMusic(ctx context.Context, ref, display provider.Ref, task *d
 			return fail(render.PlatformLimited, err)
 		}
 		if errors.Is(err, provider.ErrAuthRequired) {
-			a.setLoginStatus(a.workCtx, ref.Provider, false, version)
+			a.setLoginStatus(ref.Provider, false, version)
 			return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), err)
 		}
 		var noAudio *provider.NoAudioError

@@ -19,6 +19,7 @@ const (
 
 type loginWatch struct {
 	version uint64 // 登录或检测设置变化后，丢弃旧的检查结果
+	warning bool
 	cancel  context.CancelFunc
 }
 
@@ -92,10 +93,10 @@ func (a *App) checkCredential(ctx context.Context, name string) {
 		a.log.Warnf("检查 %s 登录状态失败，保留上次结果: %v", name, err)
 		return
 	}
-	a.setLoginStatus(ctx, name, status.Authenticated, version)
+	a.setLoginStatus(name, status.Authenticated, version)
 }
 
-func (a *App) setLoginStatus(ctx context.Context, name string, loggedIn bool, version uint64) {
+func (a *App) setLoginStatus(name string, loggedIn bool, version uint64) {
 	a.warnMu.Lock()
 	w := a.loginWatch(name)
 	if version != 0 && version != w.version {
@@ -104,76 +105,72 @@ func (a *App) setLoginStatus(ctx context.Context, name string, loggedIn bool, ve
 	}
 	w.version++
 	changed := a.auth.SetAvailable(name, loggedIn)
-	notice := a.loginNotice(name, w)
+	a.updateLoginNotice(name, w)
 	a.warnMu.Unlock()
 	if changed {
 		a.log.Printf("%s 登录状态：%s", name, render.LoginStatus(a.auth.State(name)))
 	}
-	if notice != "" {
-		a.notifyAdmins(ctx, notice, nil)
-	}
 }
 
-// 调用方持有 warnMu。提醒与能否匿名下载相互独立，每个平台最多一个提醒循环。
-func (a *App) loginNotice(name string, w *loginWatch) string {
+// 调用方持有warnMu。状态改变或关闭提醒时，同时取消在途通知和定时提醒。
+func (a *App) updateLoginNotice(name string, w *loginWatch) {
 	notify := a.cfg.Plugins.Settings[a.pluginSection(name)].AuthNotifyEnabled()
-	if !notify || a.auth.Available(name) {
-		if w.cancel != nil {
-			w.cancel()
-			w.cancel = nil
-			if notify {
-				return render.CookieResumedAdmin(a.providerDisplay(name))
-			}
-		}
-		return ""
+	warning := notify && !a.auth.Available(name)
+	if notify && warning == w.warning {
+		return
 	}
 	if w.cancel != nil {
-		return ""
+		w.cancel()
+		w.cancel = nil
 	}
-	text := render.CookieExpiredAdminWarn(a.providerDisplay(name), name, a.auth.CanDownload(name))
+	w.warning = warning
+	if !notify {
+		return
+	}
 	ctx, cancel := context.WithCancel(a.pollCtx)
 	w.cancel = cancel
+	display := a.providerDisplay(name)
+	if !warning {
+		go a.notifyAdmins(ctx, render.CookieResumedAdmin(display), nil)
+		return
+	}
+	text := render.CookieExpiredAdminWarn(display, name, a.auth.CanDownload(name))
 	go func() {
 		ticker := time.NewTicker(cookieWarnInterval)
 		defer ticker.Stop()
 		for {
+			a.notifyAdmins(ctx, text, nil)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				a.notifyAdmins(ctx, text, nil)
 			}
 		}
 	}()
-	return text
 }
 
-// finishLogin 应用登录凭据。note 是配置写回失败等附加提示，err 非空表示登录未真正生效。
-func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, state *provider.AuthState) (note string, err error) {
+func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, state *provider.AuthState) loginEvent {
 	if err := auth.Apply(ctx, state.Credential); err != nil {
 		a.log.Errorln(err)
-		return "\n应用凭据失败: " + err.Error(), err
+		return loginEvent{state: loginFailed}
 	}
-	if state.Persist != nil {
-		if err := config.UpdatePluginValue(a.cfgPath, state.Persist.Section, state.Persist.Key, state.Credential); err != nil {
-			a.log.Errorln(err)
-			note = "\n配置文件写入失败: " + err.Error() + "\n本次登录已生效，重启后将失效"
-		}
-	}
-	a.setLoginStatus(a.pollCtx, auth.Name(), true, 0)
+	a.setLoginStatus(auth.Name(), true, 0)
 	a.log.Printf("%s 登录成功: %s", auth.Name(), state.Nickname)
-	return note, nil
+	return loginEvent{state: loginSuccess, nickname: state.Nickname}
 }
 
 func (a *App) notifyAdmins(ctx context.Context, text string, markup models.ReplyMarkup) {
 	for _, adminID := range a.cfg.Bot.Admin {
+		if ctx.Err() != nil {
+			return
+		}
 		_, err := a.tg.SendMessage(ctx, &tgb.SendMessageParams{
 			ChatID:      adminID,
 			Text:        text,
 			ParseMode:   models.ParseModeHTML,
 			ReplyMarkup: markup,
 		})
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			a.log.Warnf("通知管理员 %d 失败: %v", adminID, err)
 		}
 	}

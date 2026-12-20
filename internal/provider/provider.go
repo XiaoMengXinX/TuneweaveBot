@@ -93,18 +93,11 @@ type AuthChallenge struct {
 	ExpiresIn int    `json:"expires_in"` // 秒
 }
 
-// Persist 指示宿主把凭据写回配置的哪个键。
-type Persist struct {
-	Section string
-	Key     string
-}
-
 // AuthState 是认证轮询的结果。
 type AuthState struct {
 	State      string
 	Credential string
 	Nickname   string
-	Persist    *Persist
 }
 
 // Authenticator 是可选的登录能力。

@@ -57,6 +57,12 @@ func TestManifestValidate(t *testing.T) {
 		name   string
 		modify func(*Manifest)
 	}{
+		{"credential without auth", func(m *Manifest) { m.CredentialKeys = []string{"session"} }},
+		{"duplicate credential", func(m *Manifest) {
+			m.Capabilities = []string{"auth"}
+			m.CredentialKeys = []string{"session", "session"}
+		}},
+		{"empty credential", func(m *Manifest) { m.Capabilities = []string{"auth"}; m.CredentialKeys = []string{""} }},
 		{"bad name", func(m *Manifest) { m.Name = "Bad Name" }},
 		{"bad code", func(m *Manifest) { m.Code = "TOOLONGCODE" }},
 		{"bad abi", func(m *Manifest) { m.ABI = 1 }},
