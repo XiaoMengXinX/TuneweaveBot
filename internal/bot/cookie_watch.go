@@ -105,19 +105,27 @@ func (a *App) setLoginStatus(name string, loggedIn bool, version uint64) {
 	}
 	w.version++
 	changed := a.auth.SetAvailable(name, loggedIn)
-	a.updateLoginNotice(name, w)
+	notice := a.updateLoginNotice(name, w)
 	a.warnMu.Unlock()
 	if changed {
 		a.log.Printf("%s 登录状态：%s", name, render.LoginStatus(a.auth.State(name)))
 	}
+	if notice != nil {
+		// 手动登录和退出持有loginMu，避免网络请求阻塞其他平台的登录。
+		if version == 0 {
+			go notice()
+		} else {
+			notice()
+		}
+	}
 }
 
 // 调用方持有warnMu。状态改变或关闭提醒时，同时取消在途通知和定时提醒。
-func (a *App) updateLoginNotice(name string, w *loginWatch) {
+func (a *App) updateLoginNotice(name string, w *loginWatch) func() {
 	notify := a.cfg.Plugins.Settings[a.pluginSection(name)].AuthNotifyEnabled()
 	warning := notify && !a.auth.Available(name)
 	if notify && warning == w.warning {
-		return
+		return nil
 	}
 	if w.cancel != nil {
 		w.cancel()
@@ -125,28 +133,28 @@ func (a *App) updateLoginNotice(name string, w *loginWatch) {
 	}
 	w.warning = warning
 	if !notify {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithCancel(a.pollCtx)
 	w.cancel = cancel
 	display := a.providerDisplay(name)
 	if !warning {
-		go a.notifyAdmins(ctx, render.CookieResumedAdmin(display), nil)
-		return
+		return func() { a.notifyAdmins(ctx, render.CookieResumedAdmin(display), nil) }
 	}
 	text := render.CookieExpiredAdminWarn(display, name, a.auth.CanDownload(name))
 	go func() {
 		ticker := time.NewTicker(cookieWarnInterval)
 		defer ticker.Stop()
 		for {
-			a.notifyAdmins(ctx, text, nil)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				a.notifyAdmins(ctx, text, nil)
 			}
 		}
 	}()
+	return func() { a.notifyAdmins(ctx, text, nil) }
 }
 
 func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, state *provider.AuthState) loginEvent {

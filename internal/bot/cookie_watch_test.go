@@ -83,7 +83,6 @@ auth_check = false
 		off := &monitoredGuest{fakeAuthenticator: fakeAuthenticator{name: "off"}}
 		a.auth = auth.New(p, off)
 		a.checkCredentials(a.pollCtx)
-		synctest.Wait()
 		if off.checks.Load() != 0 || a.auth.State("off") != "unknown" || !a.auth.CanDownload("guest") || a.auth.State("guest") != "guest" {
 			t.Fatal("unexpected startup state")
 		}
