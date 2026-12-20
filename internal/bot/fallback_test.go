@@ -504,3 +504,13 @@ func TestFallbackConflictingVersions(t *testing.T) {
 		t.Fatal("live player recording accepted")
 	}
 }
+
+func TestTranslationRejectsVersionSuffix(t *testing.T) {
+	for alias, want := range map[string]bool{
+		"Spring Sunshine": true, "Off Vocal": false, "Inst.": false, "TV Size": false, "Piano Ver.": false, "Live": false,
+	} {
+		if got := isTranslation(alias); got != want {
+			t.Errorf("isTranslation(%q) = %v", alias, got)
+		}
+	}
+}

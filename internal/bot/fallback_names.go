@@ -113,7 +113,8 @@ func isTranslation(alias string) bool {
 		switch word {
 		case "live", "remix", "mix", "acoustic", "instrumental", "version", "ver", "edit",
 			"remaster", "remastered", "cover", "karaoke", "sped", "slowed", "demo", "feat", "ft",
-			"clean", "explicit", "unplugged", "mono", "stereo", "dub", "extended", "rework", "reprise":
+			"clean", "explicit", "unplugged", "mono", "stereo", "dub", "extended", "rework", "reprise",
+			"vocal", "inst", "tv", "piano":
 			return false
 		}
 	}
