@@ -45,9 +45,12 @@ func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 	return nil
 }
 
+// cgnat 是运营商级 NAT 共享地址段（RFC 6598），部分云厂商的元数据服务在其中。
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
 func isPrivateAddr(ip netip.Addr) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || cgnat.Contains(ip)
 }
 
 // NetworkDialer 在实际连接时复查IP，避免DNS解析结果在校验后变化。

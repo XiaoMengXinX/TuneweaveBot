@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -645,5 +646,16 @@ func TestDownloadShortChunkedBodyThenRangeRejected(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "song")); err != nil || string(got) != data {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestPrivateAddr(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1": true, "10.1.2.3": true, "169.254.169.254": true, "100.100.100.200": true,
+		"100.63.255.255": false, "100.128.0.1": false, "1.1.1.1": false,
+	} {
+		if got := isPrivateAddr(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("isPrivateAddr(%s) = %v", addr, got)
+		}
 	}
 }
