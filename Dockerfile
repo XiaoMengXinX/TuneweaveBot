@@ -22,7 +22,7 @@ COPY --from=web /build/internal/webapp/dist ./internal/webapp/dist
 # 插件不打进镜像：从 plugin release 下载到挂载的 /app/plugins，才能通过 /checkupdate 更新
 RUN SKIP_PLUGINS=1 SKIP_WEB=1 sh build.sh
 
-FROM alpine:3.21
+FROM alpine:3.24
 
 RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /app/cache /app/log /app/plugins
