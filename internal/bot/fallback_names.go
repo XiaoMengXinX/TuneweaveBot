@@ -14,13 +14,18 @@ import (
 )
 
 var (
-	featuredArtist = regexp.MustCompile(`(?i)\s*[(（](?:(?:feat|ft)(?:\.\s*|\s+)|合作演出[：:]\s*)((?:[^()（）]|[(（][^()（）]+[)）])+)[)）]`)
+	featuredArtist = regexp.MustCompile(`(?i)\s*[(（](?:(?:feat|ft)(?:\.\s*|\s+)|合作(?:演出|音乐人)[：:]\s*)((?:[^()（）]|[(（][^()（）]+[)）])+)[)）]`)
+	withArtist     = regexp.MustCompile(`(?i)\s*[(（]with\s+([^()（）]+)[)）]$`)
 	filmCredit     = regexp.MustCompile(`(?i)^(.+) \((?:From "([^"]+)"|Movie: ([^()]+))\)$`)
 	guestSeparator = regexp.MustCompile(`,\s+|、| & `)
 )
 
 // 有的平台把合作艺人写在标题里，同时也可能在艺人列表中署名。
 func recordingCredits(song provider.TrackSummary) (string, []string) {
+	return candidateCredits(song, nil)
+}
+
+func candidateCredits(song provider.TrackSummary, sourceArtists []string) (string, []string) {
 	artists := make([]string, len(song.Artists))
 	for i, name := range song.Artists {
 		artists[i] = matchText(name)
@@ -28,19 +33,28 @@ func recordingCredits(song provider.TrackSummary) (string, []string) {
 	title := song.Title
 	if m := featuredArtist.FindStringSubmatchIndex(title); m != nil {
 		guests := title[m[2]:m[3]]
-		// 署名中的 & 也可能属于组合名，先按完整艺名核对。
-		if !slices.Contains(artists, matchText(guests)) {
-			for _, name := range guestSeparator.Split(guests, -1) {
-				guest := matchText(name)
-				if guest != "" && !slices.Contains(artists, guest) {
-					artists = append(artists, guest)
-				}
+		// 署名中的 & 也可能属于组合名，先按两边的完整艺名核对。
+		names := []string{guests}
+		if !hasCredit(song.Artists, guests) && !hasCredit(sourceArtists, guests) {
+			names = guestSeparator.Split(guests, -1)
+		}
+		for _, name := range names {
+			guest := matchText(name)
+			if guest != "" && !slices.Contains(artists, guest) {
+				artists = append(artists, guest)
 			}
 		}
 		title = strings.TrimSpace(title[:m[0]] + title[m[1]:])
+	} else if m := withArtist.FindStringSubmatchIndex(title); m != nil && hasCredit(song.Artists, title[m[2]:m[3]]) {
+		// “with”也可能是版本说明，仅在已有对应署名时去掉后缀。
+		title = strings.TrimSpace(title[:m[0]])
 	}
 	slices.Sort(artists)
 	return title, artists
+}
+
+func hasCredit(artists []string, name string) bool {
+	return slices.ContainsFunc(artists, func(artist string) bool { return strings.EqualFold(artist, name) })
 }
 
 func artistAlias(name, artist string) bool {

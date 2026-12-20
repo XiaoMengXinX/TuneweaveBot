@@ -122,3 +122,19 @@ func TestManifestValidate(t *testing.T) {
 		t.Error("too many commands should fail")
 	}
 }
+
+func TestSearchLanguage(t *testing.T) {
+	p := &Plugin{manifest: Manifest{ConfigSchema: []ConfigField{{Key: "language", Type: "string", Default: "zh-CN"}}}}
+	for _, tc := range []struct{ config, want string }{
+		{`{}`, "zh-CN"}, {`{"language":" "}`, "zh-CN"}, {`{"language":" ja "}`, "ja"},
+	} {
+		p.config = []byte(tc.config)
+		if got := newProviderAdapter(p).SearchLanguage(); got != tc.want {
+			t.Fatalf("language = %q, want %q", got, tc.want)
+		}
+	}
+	p.manifest.ConfigSchema = nil
+	if newProviderAdapter(p).SearchLanguage() != "" {
+		t.Error("undeclared search language")
+	}
+}

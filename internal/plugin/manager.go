@@ -141,7 +141,7 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 			pending = append(pending, p)
 		}
 		if p.manifest.has("provider") {
-			providers = append(providers, &ProviderAdapter{plugin: p})
+			providers = append(providers, newProviderAdapter(p))
 		}
 		if p.manifest.has("recognizer") {
 			m.recognizers = append(m.recognizers, &RecognizerAdapter{plugin: p})

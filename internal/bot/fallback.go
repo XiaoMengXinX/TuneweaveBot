@@ -56,9 +56,14 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 		return provider.Ref{}, provider.ErrNoResult
 	}
 	locale := songLocale(src.Title + " " + src.Artists[0])
+	var defaultLanguage string
+	target, _ := a.providers.Get(dest)
+	if localized, ok := target.(interface{ SearchLanguage() string }); ok {
+		defaultLanguage = localized.SearchLanguage()
+	}
 	var originalItems []provider.TrackSummary
 	type pendingRelease struct {
-		ref    provider.Ref
+		item   provider.TrackSummary
 		source *provider.TrackSummary
 		locale string
 	}
@@ -68,7 +73,10 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 			return provider.Ref{}, err
 		}
 		key := a.searchCacheKeyOf(dest, query+" "+song.Artists[0])
-		key.locale = lang
+		// 默认语言共用搜索缓存，本地化后的署名仍需重新比对。
+		if !strings.EqualFold(lang, defaultLanguage) {
+			key.locale = lang
+		}
 		items, err := a.searchProvider(ctx, key)
 		if err != nil {
 			return provider.Ref{}, err
@@ -117,26 +125,32 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 			return best, err
 		}
 	}
-	if locale != "" {
-		local, err := a.providers.Recording(ctx, ref, locale)
-		if err != nil && !noRecording(err) {
-			return provider.Ref{}, err
+	for _, lang := range []string{locale, "en"} {
+		if lang == "" {
+			continue
 		}
-		if local != nil && local.Title != "" && len(local.Artists) > 0 && local.DurationMS == src.DurationMS {
-			// 原搜索结果可能已经包含两种语言的歌名，先用同一 ID 的本地化署名复核。
-			if paired := bilingualCandidate(*src, *local, dest, originalItems, nil); paired.ID != "" {
-				return paired, nil
-			}
-			if best, err := find(local, local.Title, locale); !noRecording(err) {
-				return best, err
-			}
+		local, err := a.providers.Recording(ctx, ref, lang)
+		if noRecording(err) {
+			local = src
+		} else if err != nil {
+			return provider.Ref{}, err
+		} else if local.Title == "" || len(local.Artists) == 0 || local.DurationMS != src.DurationMS {
+			continue
+		} else if paired := bilingualCandidate(*src, *local, dest, originalItems, nil); paired.ID != "" {
+			return paired, nil
+		}
+		if strings.EqualFold(lang, defaultLanguage) && local.Title == src.Title && slices.Equal(local.Artists, src.Artists) {
+			continue
+		}
+		if best, err := find(local, local.Title, lang); !noRecording(err) {
+			return best, err
 		}
 	}
 	for _, candidate := range pending {
 		if err := ctx.Err(); err != nil {
 			return provider.Ref{}, err
 		}
-		best, err := a.verifyRelease(ctx, ref, candidate.ref, *candidate.source, candidate.locale)
+		best, err := a.verifyRelease(ctx, ref, candidate.item, *candidate.source, candidate.locale)
 		if !noRecording(err) {
 			return best, err
 		}
@@ -203,7 +217,7 @@ func fallbackCandidate(src provider.TrackSummary, dest string, items []provider.
 		if delta > 3000 {
 			continue
 		}
-		name, credits := recordingCredits(item)
+		name, credits := candidateCredits(item, src.Artists)
 		if !slices.Equal(artists, credits) && !(len(artists) == 1 && len(credits) == 1 && artistAlias(artists[0], item.Artists[0])) {
 			continue
 		}

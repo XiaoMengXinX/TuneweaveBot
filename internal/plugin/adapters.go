@@ -2,15 +2,18 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
 // ProviderAdapter 把插件包装成 provider.Provider。
 type ProviderAdapter struct {
-	plugin *Plugin
+	plugin         *Plugin
+	searchLanguage string
 }
 
 func (a *ProviderAdapter) Name() string         { return a.plugin.manifest.Name }
@@ -122,6 +125,26 @@ func (a *ProviderAdapter) ShareURL(ref provider.Ref) string {
 		return ref.ShareText
 	}
 	return a.PageURL(ref)
+}
+
+func (a *ProviderAdapter) SearchLanguage() string { return a.searchLanguage }
+
+func newProviderAdapter(p *Plugin) *ProviderAdapter {
+	a := &ProviderAdapter{plugin: p}
+	for _, field := range p.manifest.ConfigSchema {
+		if field.Key != "language" || field.Type != "string" || field.Secret {
+			continue
+		}
+		a.searchLanguage, _ = field.Default.(string)
+		var cfg struct{ Language string }
+		if json.Unmarshal(p.config, &cfg) == nil {
+			if lang := strings.TrimSpace(cfg.Language); lang != "" {
+				a.searchLanguage = lang
+			}
+		}
+		break
+	}
+	return a
 }
 
 func (a *ProviderAdapter) Search(ctx context.Context, keyword string, limit, offset int) ([]provider.TrackSummary, int, error) {

@@ -262,7 +262,7 @@ TuneweaveBot 数据库。缓存的 file_id 只对上传它的 bot 有效，请�
 
 **YouTube Music**支持访客搜索和公开音频上传。需要登录时，管理员可私聊发送 `/login ytm token` 或在面板选择凭据登录，按提示粘贴单行Cookie或Netscape格式的YouTube条目。详见[提取并提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie)。遇到登录、年龄、地区、播放许可或DRM保护等限制时，Bot会提示原因。
 
-**Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据匹配。宿主先按默认语言搜索，核对歌名、艺人、版本和时长。遇到中、日、韩文别名时，先用同一Spotify ID的本地化资料复核已有结果，仍无法确认再按相应语言搜索。搜索时长略有偏差时，用同一videoId的播放器时长复核，最终时差最多1秒。搜索结果省略版本或合作艺人时，可用发行说明核对。Spotify只展示前10位艺人或乐队名相差冠词时，还要比对封面和双方提供的发行日期。成功的匹配在内存中缓存1小时。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
+**Spotify兜底**需要同时加载支持 `auth_fallback` 的Spotify插件和YouTube Music插件。Spotify未登录或凭据失效时，关键词搜索转到YouTube Music。指定歌曲先查Spotify缓存，未命中时根据公开元数据匹配。宿主先按默认语言搜索，核对歌名、艺人、版本和时长。遇到中、日、韩文别名时，先用同一Spotify ID的本地化资料复核已有结果，仍无法确认再按相应语言搜索。最后尝试英语，跳过相同语言和关键词的重复搜索。优先匹配时差在1秒内的录音。时差超过1秒、最多3秒时，须额外核对发行日期和封面。搜索结果省略版本或合作艺人时，可用发行说明核对。两边分别列出组合和成员、Spotify只展示前10位艺人或乐队名相差冠词时，还要比对封面和双方提供的发行日期。成功的匹配在内存中缓存1小时。匹配后还需YouTube Music返回可用音频，才能按该来源上传和缓存。Spotify限流时直接提示稍后重试。
 
 **下载与识曲**共用 `[download] concurrency` 个任务位，语音在取得任务位后才开始读取。多人同时点同一首歌时，首次上传成功后，其他请求用Telegram的 `file_id` 分别回复。
 

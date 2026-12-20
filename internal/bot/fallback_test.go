@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sync/semaphore"
@@ -192,6 +194,177 @@ func TestFallbackFeaturedArtists(t *testing.T) {
 	}
 }
 
+func TestFallbackWithEnsemble(t *testing.T) {
+	src := provider.TrackSummary{Title: "Song (with B & His Orchestra)", Artists: []string{"A", "B & His Orchestra"}, DurationMS: 155933}
+	item := provider.TrackSummary{Ref: provider.Ref{Provider: "alternate", ID: "track"}, Artists: []string{"A"}, DurationMS: 156000}
+	for _, title := range []string{"Song（合作音乐人：B & His Orchestra）", "Song (feat. B & His Orchestra)"} {
+		item.Title = title
+		if got, _ := fallbackCandidate(src, "alternate", []provider.TrackSummary{item}); got.ID != item.ID {
+			t.Errorf("missed %q", title)
+		}
+	}
+	for _, title := range []string{"Song (feat. B)", "Song (with vocals)", "Song (feat. B & Other)"} {
+		item.Title = title
+		if got, _ := fallbackCandidate(src, "alternate", []provider.TrackSummary{item}); got.ID != "" {
+			t.Errorf("accepted %q", title)
+		}
+	}
+	src.Title, src.Artists = "Song", []string{"A", "BC"}
+	item.Title = "Song (feat. B & C)"
+	if got, _ := fallbackCandidate(src, "alternate", []provider.TrackSummary{item}); got.ID != "" {
+		t.Error("combined two guests into one artist")
+	}
+	src.Title = "Song (with vocals)"
+	item.Title, item.Artists = "Song", src.Artists
+	if got, _ := fallbackCandidate(src, "alternate", []provider.TrackSummary{item}); got.ID != "" {
+		t.Error("dropped version detail")
+	}
+}
+
+type languageSource struct {
+	fallbackSource
+	local *provider.TrackSummary
+	calls []string
+}
+
+func (p *languageSource) Recording(ctx context.Context, ref provider.Ref, lang string) (*provider.TrackSummary, error) {
+	p.calls = append(p.calls, lang)
+	if p.local != nil {
+		return p.local, nil
+	}
+	return p.metadataFn(ctx, ref)
+}
+
+type languageTarget struct {
+	alternate
+	language, hit string
+	calls         []string
+}
+
+func (p *languageTarget) SearchLanguage() string { return p.language }
+
+func (p *languageTarget) SearchLocale(_ context.Context, keyword string, _, _ int, lang string) ([]provider.TrackSummary, int, error) {
+	p.calls = append(p.calls, lang)
+	if lang != p.hit {
+		return nil, 0, nil
+	}
+	return []provider.TrackSummary{{Ref: provider.Ref{ID: "right"}, Title: strings.TrimSuffix(keyword, " Artist"), Artists: []string{"Artist"}, DurationMS: 120000}}, 1, nil
+}
+
+func TestFallbackLanguageOrder(t *testing.T) {
+	for _, tc := range []struct {
+		title, language, hit   string
+		wantSource, wantSearch []string
+	}{
+		{"中文", "zh-CN", "en", []string{"zh-TW", "en"}, []string{"zh-TW", "en"}},
+		{"涙の対価", "zh-CN", "en", []string{"ja", "en"}, []string{"ja", "en"}},
+		{"노래", "zh-CN", "ko", []string{"ko"}, []string{"ko"}},
+		{"Song", "zh-CN", "en", []string{"en"}, []string{"en"}},
+		{"中文", "zh-tw", "en", []string{"zh-TW", "en"}, []string{"en"}},
+		{"Song", "en", "", []string{"en"}, nil},
+		{"歌の名前", "en", "", []string{"ja", "en"}, []string{"ja"}},
+	} {
+		t.Run(tc.title+"/"+tc.language, func(t *testing.T) {
+			a := newTestApp(nil)
+			src := &languageSource{fallbackSource: fallbackSource{newFakeProvider()}}
+			dst := &languageTarget{alternate: alternate{newFakeProvider()}, language: tc.language, hit: tc.hit}
+			var err error
+			a.providers, err = provider.NewRegistry(src.Name(), src, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := provider.Ref{Provider: src.Name(), ID: "source"}
+			src.metadataFn = func(context.Context, provider.Ref) (*provider.TrackSummary, error) {
+				return &provider.TrackSummary{Ref: ref, Title: tc.title, Artists: []string{"Artist"}, DurationMS: 120000}, nil
+			}
+			dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
+				return nil, 0, nil
+			}
+			got, err := a.matchFallback(t.Context(), ref, dst.Name())
+			if tc.hit == "" {
+				if !errors.Is(err, provider.ErrNoResult) {
+					t.Fatalf("unexpected match: %v, %v", got, err)
+				}
+			} else if err != nil || got.ID != "right" {
+				t.Fatalf("missing match: %v, %v", got, err)
+			}
+			if !slices.Equal(src.calls, tc.wantSource) || !slices.Equal(dst.calls, tc.wantSearch) {
+				t.Fatalf("recordings %v, searches %v, want %v/%v", src.calls, dst.calls, tc.wantSource, tc.wantSearch)
+			}
+		})
+	}
+}
+
+func TestFallbackLocalizedSourceWithDefaultLanguage(t *testing.T) {
+	src := localSource{fallbackSource{newFakeProvider()}}
+	dst := &languageTarget{alternate: alternate{newFakeProvider()}, language: "zh-TW"}
+	a := newTestApp(nil)
+	var err error
+	a.providers, err = provider.NewRegistry(src.Name(), src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := provider.Ref{Provider: src.Name(), ID: "source"}
+	src.metadataFn = func(context.Context, provider.Ref) (*provider.TrackSummary, error) {
+		return &provider.TrackSummary{Ref: ref, Title: "玻璃", Artists: []string{"湯令山"}, DurationMS: 185040}, nil
+	}
+	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
+		return []provider.TrackSummary{{Ref: provider.Ref{ID: "right"}, Title: "玻璃", Artists: []string{"Gareth.T"}, DurationMS: 185000}}, 1, nil
+	}
+	got, err := a.findFallback(t.Context(), ref, dst.Name())
+	if err != nil || got.ID != "right" || len(dst.calls) != 0 {
+		t.Fatalf("localized match %v, searches %v, err %v", got, dst.calls, err)
+	}
+}
+
+func TestFallbackRechecksCachedSearchWithLocalizedCredits(t *testing.T) {
+	a := newTestApp(nil)
+	src := &languageSource{fallbackSource: fallbackSource{newFakeProvider()}}
+	dst := &localTarget{alternate: alternate{newFakeProvider()}, language: "en"}
+	ref := provider.Ref{Provider: src.Name(), ID: "source"}
+	src.local = &provider.TrackSummary{Ref: ref, Title: "Song", Artists: []string{"Singer", "Guest"}, DurationMS: 180000}
+	src.metadataFn = func(context.Context, provider.Ref) (*provider.TrackSummary, error) {
+		return &provider.TrackSummary{Ref: ref, Title: "Song", Artists: []string{"Singer", "Alias"}, DurationMS: 180000}, nil
+	}
+	dst.player = provider.TrackSummary{Ref: provider.Ref{Provider: dst.Name(), ID: "song"}, Title: "Song", Artists: src.local.Artists, DurationMS: 180000}
+	calls := 0
+	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
+		calls++
+		row := dst.player
+		row.DurationMS += 2000
+		return []provider.TrackSummary{row}, 1, nil
+	}
+	var err error
+	a.providers, err = provider.NewRegistry(src.Name(), src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.findFallback(t.Context(), ref, dst.Name())
+	if err != nil || got.ID != "song" || calls != 1 {
+		t.Fatalf("match %v, err %v, searches %d", got, err, calls)
+	}
+}
+
+func TestFallbackWithoutLocalizedSource(t *testing.T) {
+	src := fallbackSource{newFakeProvider()}
+	dst := &languageTarget{alternate: alternate{newFakeProvider()}, language: "zh-CN", hit: "en"}
+	a := newTestApp(nil)
+	var err error
+	a.providers, err = provider.NewRegistry(src.Name(), src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := provider.Ref{Provider: src.Name(), ID: "source"}
+	src.metadataFn = func(context.Context, provider.Ref) (*provider.TrackSummary, error) {
+		return &provider.TrackSummary{Ref: ref, Title: "Song", Artists: []string{"Artist"}, DurationMS: 120000}, nil
+	}
+	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) { return nil, 0, nil }
+	got, err := a.findFallback(t.Context(), ref, dst.Name())
+	if err != nil || got.ID != "right" {
+		t.Fatalf("match %v, err %v", got, err)
+	}
+}
+
 type localSource struct{ fallbackSource }
 
 func (p localSource) Recording(_ context.Context, ref provider.Ref, locale string) (*provider.TrackSummary, error) {
@@ -201,7 +374,10 @@ func (p localSource) Recording(_ context.Context, ref provider.Ref, locale strin
 	return &provider.TrackSummary{Ref: ref, Title: "玻璃", Artists: []string{"Gareth.T"}, DurationMS: 185040}, nil
 }
 
+func (p *localTarget) SearchLanguage() string { return p.language }
+
 type localTarget struct {
+	language string
 	alternate
 	player provider.TrackSummary
 	calls  int
