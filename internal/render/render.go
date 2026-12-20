@@ -16,6 +16,7 @@ const (
 	InputContent     = "请输入歌曲关键词/歌曲分享链接/歌曲ID"
 	Searching        = "搜索中..."
 	NoResults        = "未找到结果"
+	NoProvider       = "尚未启用音源插件，请联系管理员安装"
 	NoCache          = "歌曲未缓存"
 	TapToDownload    = "点击上方按钮缓存歌曲"
 	TapMeToDown      = "点我缓存歌曲"
@@ -56,6 +57,7 @@ const (
 	RecognizeFailed     = "音乐识别暂时失败，请稍后重试。"
 	RecognizeReadFailed = "暂时无法读取这条语音\n请稍后重试，或重新发送语音。"
 	RecognizeSuccess    = "已识别到歌曲"
+	RecognizeDisabled   = "尚未启用支持识曲的插件"
 	InlineHelpHint      = "输入 help 获取帮助"
 	InlineHelpStep1     = "1.粘贴音乐分享URL或输入MusicID"
 	InlineHelpStep2     = "2.输入 search+关键词 搜索歌曲"
@@ -287,18 +289,12 @@ func truncateUTF16(s string, limit int) string {
 	return s
 }
 
-// DefaultProviderName 是 provider 未提供来源名称时的兜底展示名。
-const DefaultProviderName = "网易云音乐"
-
 func providerHashtag(displayName string) string {
 	name, _, _ := strings.Cut(displayName, " ")
 	return "#" + Escape(name)
 }
 
 func MusicCaption(name, artists, album, ext string, sizeMB, kbps float64, providerName, botName string) string {
-	if providerName == "" {
-		providerName = DefaultProviderName
-	}
 	// Telegram caption 上限 1024（按 UTF-16 计）。在转义前按原文截断，
 	// 避免切断 HTML 实体；给标签与 via 行留出余量。
 	const fieldLimit = 280

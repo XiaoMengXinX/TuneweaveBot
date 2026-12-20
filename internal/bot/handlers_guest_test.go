@@ -158,7 +158,7 @@ func (f *guestTelegram) checkAnswerLink(t *testing.T, queryID, text, link string
 	if link != "" {
 		want := models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{
 			{{Text: "在网易云音乐中打开", URL: link}},
-			{{Text: "在 Bot 中获取歌曲", URL: "https://t.me/testbot?start=123"}},
+			{{Text: "在 Bot 中获取歌曲", URL: "https://t.me/testbot?start=ne_MTIz"}},
 		}}
 		if result.ReplyMarkup == nil || !reflect.DeepEqual(*result.ReplyMarkup, want) {
 			t.Errorf("keyboard = %+v, want %+v", result.ReplyMarkup, want)

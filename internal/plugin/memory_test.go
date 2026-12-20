@@ -8,6 +8,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm/logger"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
@@ -41,7 +42,7 @@ func TestPluginMemoryLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close(ctx)
-	manager := &Manager{plugins: map[string]*Plugin{"example": p}, order: []string{"example"}}
+	manager := &Manager{plugins: map[string]*Plugin{"example": p}, order: []string{"example"}, registry: &provider.Registry{}}
 	memory := func() int64 { return manager.Info()[0].MemoryBytes }
 	resident := memory()
 	if resident <= 0 {

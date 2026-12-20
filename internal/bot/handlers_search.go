@@ -29,6 +29,9 @@ func (a *App) searchFeedback(name string, err error) string {
 	if err == nil {
 		return render.NoResults
 	}
+	if errors.Is(err, provider.ErrNoProvider) {
+		return render.NoProvider
+	}
 	if errors.Is(err, provider.ErrAuthRequired) {
 		if name == "" {
 			name = a.providers.DefaultName()
@@ -185,7 +188,7 @@ func (a *App) searchPage(ctx context.Context, providerName, keyword string, page
 		refs = append(refs, item.Ref)
 		label := ""
 		if item.Ref.Provider != a.providers.DefaultName() {
-			label = a.providerDisplayName(item.Ref)
+			label = a.providerDisplay(item.Ref.Provider)
 		}
 		text.WriteString(render.SearchItemProvider(start+i, item.Title, textx.JoinNames(item.Artists), label))
 	}

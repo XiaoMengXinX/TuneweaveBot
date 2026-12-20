@@ -65,9 +65,6 @@ func (m *Manager) CheckDisable(name string) error {
 	if _, ok := m.plugins[name]; !ok {
 		return fmt.Errorf("插件 %s 不存在或已停用", name)
 	}
-	if name == m.defaultName {
-		return fmt.Errorf("插件 %s 是默认 provider，不能停用", name)
-	}
 	return nil
 }
 
@@ -76,9 +73,6 @@ func (m *Manager) Uninstall(name string) error {
 	path, ok := m.file(name)
 	if !ok {
 		return fmt.Errorf("插件 %s 不存在", name)
-	}
-	if name == m.defaultName {
-		return fmt.Errorf("插件 %s 是默认 provider，不能卸载", name)
 	}
 	if err := os.Remove(path); err != nil {
 		return err

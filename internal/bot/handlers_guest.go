@@ -52,7 +52,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 		resolved, err := a.providers.Canonicalize(ctx, *ref)
 		if err != nil {
 			a.log.Errorln(err)
-			return guestArticle(a.providerDisplayName(*ref), render.FetchInfoFailed, nil), store.SongInfo{}
+			return guestArticle(a.providerDisplay(ref.Provider), render.FetchInfoFailed, nil), store.SongInfo{}
 		}
 		canonical = resolved
 	}
@@ -87,8 +87,8 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 			text = render.GuestMusicResult(summary.Title, textx.JoinNames(summary.Artists), summary.Album)
 		}
 	}
-	name := a.providerDisplayName(canonical)
-	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(canonical), a.startParam(canonical))), store.SongInfo{}
+	name := a.providerDisplay(canonical.Provider)
+	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(canonical), a.encodeRef(canonical))), store.SongInfo{}
 }
 
 func (a *App) guestRef(ctx context.Context, m *models.Message) (*provider.Ref, bool) {
@@ -118,8 +118,8 @@ func (a *App) guestRecognize(ctx context.Context, voice *models.Voice) models.In
 	} else if summary != nil {
 		text = render.RecognizeResult(summary.Title, textx.JoinNames(summary.Artists), summary.Album)
 	}
-	name := a.providerDisplayName(*ref)
-	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(*ref), a.startParam(*ref)))
+	name := a.providerDisplay(ref.Provider)
+	return guestArticle(name, text, a.guestKeyboard(name, a.refLink(*ref), a.encodeRef(*ref)))
 }
 
 func guestArticle(title, text string, markup models.ReplyMarkup) *models.InlineQueryResultArticle {

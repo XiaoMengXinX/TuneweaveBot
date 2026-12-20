@@ -704,8 +704,12 @@ func downloadFailureText(songInfo store.SongInfo, reason string) string {
 }
 
 func (a *App) musicCaption(songInfo store.SongInfo) string {
+	providerName := songInfo.ProviderName
+	if providerName == "" {
+		providerName = a.providerDisplay(songInfo.Provider)
+	}
 	return render.MusicCaption(songInfo.SongName, songInfo.SongArtists, songInfo.SongAlbum, songInfo.FileExt,
-		float64(songInfo.MusicSize+songInfo.EmbPicSize)/1024/1024, float64(songInfo.BitRate)/1000, songInfo.ProviderName, a.me.Username)
+		float64(songInfo.MusicSize+songInfo.EmbPicSize)/1024/1024, float64(songInfo.BitRate)/1000, providerName, a.me.Username)
 }
 
 // cachedMusicResult 缓存歌曲用 CachedAudio 会被拒绝（AUDIO_CONTENT_TYPE_INVALID），须以文档形式发送

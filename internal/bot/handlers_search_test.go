@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,7 +199,7 @@ func TestSearchPagination(t *testing.T) {
 		}
 		rows := fake.markups[i].InlineKeyboard
 		songs := rows[0]
-		if len(songs) != tt.last-tt.first+1 || songs[0].Text != strconv.Itoa(tt.first) || songs[0].CallbackData != fmt.Sprintf("music %d", tt.first) {
+		if len(songs) != tt.last-tt.first+1 || songs[0].Text != strconv.Itoa(tt.first) || songs[0].CallbackData != "music ne_"+base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(tt.first))) {
 			t.Errorf("page %d song buttons = %+v", page, songs)
 		}
 		var pages []string

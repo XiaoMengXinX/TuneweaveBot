@@ -82,11 +82,10 @@ func (a *App) pluginPage(items []render.PluginStatus, action string, index int) 
 	if action == "list" {
 		for i, p := range items {
 			row := []models.InlineKeyboardButton{button(p.DisplayName, "detail", i)}
-			switch {
-			case !p.Enabled:
-				row = append(row, button("启用", "ask-enable", i))
-			case !p.Default:
+			if p.Enabled {
 				row = append(row, button("停用", "ask-disable", i))
+			} else {
+				row = append(row, button("启用", "ask-enable", i))
 			}
 			rows = append(rows, row)
 		}
@@ -104,16 +103,15 @@ func (a *App) pluginPage(items []render.PluginStatus, action string, index int) 
 		if op == "enable" {
 			label = "启用"
 		}
-		switch {
-		case (op == "enable") == p.Enabled:
-			text = fmt.Sprintf("<b>%s</b> 已%s。", render.Escape(p.DisplayName), label)
-		case p.Default:
-			text = "默认平台不能停用。"
-		default:
+		if (op == "enable") != p.Enabled {
 			text = fmt.Sprintf("确认%s <b>%s</b>？\n当前任务完成后，Bot会重载配置和插件。", label, render.Escape(p.Name))
+			if op == "disable" && p.Default {
+				text += "\n它是当前默认音源，停用后改用其他已启用的音源；没有其他音源时无法点歌和搜索。"
+			}
 			rows = append(rows, []models.InlineKeyboardButton{button("确认"+label, op, index), button("取消", "list", 0)})
 			return text, models.InlineKeyboardMarkup{InlineKeyboard: rows}
 		}
+		text = fmt.Sprintf("<b>%s</b> 已%s。", render.Escape(p.DisplayName), label)
 	case "manifest":
 		if manifest, ok := a.plugins.ManifestJSON(p.Name); ok {
 			text = render.PluginManifest(p.DisplayName, p.Name, manifest)

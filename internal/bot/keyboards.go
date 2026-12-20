@@ -69,7 +69,7 @@ func (a *App) searchKeyboard(refs []provider.Ref, start, page int, hasMore bool,
 	for i, ref := range refs {
 		buttons = append(buttons, models.InlineKeyboardButton{
 			Text:         fmt.Sprintf("%d", start+i),
-			CallbackData: a.callbackRef(ref),
+			CallbackData: "music " + a.encodeRef(ref),
 		})
 	}
 	keyboard := [][]models.InlineKeyboardButton{buttons}

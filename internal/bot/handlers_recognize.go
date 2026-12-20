@@ -51,7 +51,7 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 		return
 	}
 
-	keyboard := linkKeyboard(a.providerDisplayName(*ref), a.refLink(*ref))
+	keyboard := linkKeyboard(a.providerDisplay(ref.Provider), a.refLink(*ref))
 	showResult := func(text string) {
 		if err := a.editMessage(ctx, voice.Chat.ID, status.ID, text, keyboard); err != nil {
 			a.log.Errorln(err)
@@ -72,8 +72,7 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 // 语音读取和识曲共用下载额度，返回后 processMusic 才能再次申请。
 func (a *App) recognizeVoice(ctx context.Context, voice *models.Voice) (*provider.Ref, string) {
 	if len(a.recognizers) == 0 {
-		a.log.Errorln("未启用任何识曲 recognizer")
-		return nil, render.RecognizeFailed
+		return nil, render.RecognizeDisabled
 	}
 	if err := a.musicSem.Acquire(ctx, 1); err != nil {
 		return nil, render.RecognizeFailed

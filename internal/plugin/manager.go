@@ -61,7 +61,6 @@ type Manager struct {
 	plugins     map[string]*Plugin
 	order       []string
 	disabled    []File
-	defaultName string
 	registry    *provider.Registry
 	auths       *auth.Manager
 	recognizers []provider.Recognizer
@@ -84,7 +83,7 @@ func Load(ctx context.Context, cfg Config, st *store.Store, log *logrus.Logger, 
 
 func (m *Manager) load(ctx context.Context, cfg Config) error {
 	m.dir, m.settings = cfg.Dir, cfg.Plugins
-	files, err := pluginFiles(cfg.Dir)
+	files, err := pluginFiles(m.dir)
 	if err != nil {
 		return err
 	}
@@ -99,9 +98,9 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return fmt.Errorf("加载插件 %s 失败: %w", name, err)
 		}
-		if _, exists := m.plugins[p.manifest.Name]; exists {
+		if other, exists := m.plugins[p.manifest.Name]; exists {
 			p.Close(ctx)
-			return fmt.Errorf("插件名 %q 重复", p.manifest.Name)
+			return fmt.Errorf("插件名 %q 重复：%s 与 %s，请只保留一个", p.manifest.Name, filepath.Base(other.path), filepath.Base(path))
 		}
 		m.plugins[p.manifest.Name] = p
 		m.order = append(m.order, p.manifest.Name)
@@ -111,27 +110,6 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		}
 		m.runtime.log.Printf("已加载插件 %s v%s (%s) [%s] x%d", p.manifest.Name, p.manifest.Version, build, strings.Join(p.manifest.Capabilities, ", "), cap(p.pool))
 	}
-	if len(m.order) == 0 {
-		return fmt.Errorf("插件目录 %s 中没有已启用的 .wasm 插件", cfg.Dir)
-	}
-
-	defaultName := cfg.Default
-	if defaultName == "" {
-		for _, name := range m.order {
-			if m.plugins[name].manifest.has("provider") {
-				defaultName = name
-				break
-			}
-		}
-	}
-	if defaultName == "" {
-		return fmt.Errorf("没有可用的 provider 插件")
-	}
-	if p, ok := m.plugins[defaultName]; !ok || !p.manifest.has("provider") {
-		return fmt.Errorf("默认 provider %q 未加载或不支持 provider 能力", defaultName)
-	}
-	m.defaultName = defaultName
-
 	providers := make([]provider.Provider, 0, len(m.order))
 	var authenticators []provider.Authenticator
 	var pending []*Plugin
@@ -150,9 +128,15 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 			authenticators = append(authenticators, &AuthAdapter{plugin: p})
 		}
 	}
-	m.registry, err = provider.NewRegistry(defaultName, providers...)
+	m.registry, err = provider.NewRegistry(cfg.Default, providers...)
 	if err != nil {
 		return err
+	}
+	switch name := m.registry.DefaultName(); {
+	case name == "":
+		m.runtime.log.Warnln("没有已启用的音源插件，点歌和搜索暂不可用。安装或启用音源插件后重载即可使用")
+	case cfg.Default != "" && name != cfg.Default:
+		m.runtime.log.Warnf("默认音源 %s 未启用或不提供音源，本次运行改用 %s", cfg.Default, name)
 	}
 	if len(pending) > 0 {
 		if err := m.runtime.importCredentials(ctx, pending...); err != nil {
@@ -169,9 +153,6 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 }
 
 func pluginFiles(dir string) ([]string, error) {
-	if dir == "" {
-		dir = "plugins"
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("读取插件目录 %s 失败: %w", dir, err)
@@ -277,8 +258,6 @@ func isMediaToken(token string) bool {
 	return true
 }
 
-func (m *Manager) DefaultName() string { return m.defaultName }
-
 // Disabled 返回目录中存在但被配置停用的插件文件。
 func (m *Manager) Disabled() []File { return m.disabled }
 
@@ -358,7 +337,7 @@ func (m *Manager) Info() []PluginInfo {
 			Path:         p.path,
 			Instances:    cap(p.pool),
 			Enabled:      true,
-			Default:      name == m.defaultName,
+			Default:      name == m.registry.DefaultName(),
 			MemoryBytes:  p.memory.total.Load(),
 			Updatable:    p.manifest.UpdateURL != "",
 		})
@@ -402,7 +381,7 @@ func (m *Manager) Rollbacks() []Rollback {
 }
 
 // loadWithRollback 加载插件；失败且存在更新前的备份时，恢复备份再加载一次。
-// 整组插件与默认 provider 验证成功后再清理备份。
+// 整组插件加载成功后再清理备份。
 func (m *Manager) loadWithRollback(ctx context.Context, name, path string, settings Settings) (*Plugin, error) {
 	p, err := m.runtime.loadPlugin(ctx, path, settings)
 	backup := backupPath(path)

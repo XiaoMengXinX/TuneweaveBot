@@ -337,7 +337,27 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			Version: render.PluginVersion(rb.Version, rb.BuildTime), Error: rb.Err.Error(),
 		})
 	}
-	return map[string]any{"plugins": plugins, "rollbacks": rollbacks}, nil
+	return map[string]any{"plugins": plugins, "rollbacks": rollbacks, "default": a.cfg.Plugins.Default}, nil
+}
+
+// apiPluginSetDefault 保存 [plugins] default，空字符串表示自动选择。
+func (a *App) apiPluginSetDefault(r *http.Request, user webapp.User) (any, error) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	if _, ok := a.providers.Get(req.Name); !ok && req.Name != "" {
+		return nil, badRequest(msgUnknownProvider)
+	}
+	return nil, a.pluginChange(func() error {
+		if err := config.SetDefaultPlugin(a.cfgPath, req.Name); err != nil {
+			return err
+		}
+		a.log.Printf("管理员 %d 从面板设置默认音源 %q", user.ID, req.Name)
+		return nil
+	})
 }
 
 func (a *App) apiPluginManifest(r *http.Request, user webapp.User) (any, error) {

@@ -78,8 +78,11 @@ func newTestRegistry(t *testing.T, defaultName string, providers ...Provider) *R
 func TestNewRegistryValidation(t *testing.T) {
 	a := &fakeProvider{name: "a", prefix: "a:"}
 	b := &fakeProvider{name: "b", prefix: "b:"}
-	if _, err := NewRegistry("missing", a); err == nil {
-		t.Error("默认 provider 未加载时应报错")
+	if r := newTestRegistry(t, "missing", a, b); r.DefaultName() != "a" {
+		t.Errorf("首选 provider 未注册时应取第一个 provider, got %q", r.DefaultName())
+	}
+	if r := newTestRegistry(t, "b", a, b); r.DefaultName() != "b" {
+		t.Errorf("首选 provider 已注册时应使用它, got %q", r.DefaultName())
 	}
 	if _, err := NewRegistry("a", a, a); err == nil {
 		t.Error("重复注册应报错")
@@ -241,5 +244,35 @@ func TestMatchSkipsProvidersByLinkHosts(t *testing.T) {
 	r.Match(context.Background(), "12345")
 	if ne.matchCall != 1 || demo.matchCall != 2 {
 		t.Errorf("plain id: match calls ne=%d demo=%d", ne.matchCall, demo.matchCall)
+	}
+}
+
+// 没有 provider 时各入口返回空结果，不触发调用。
+func TestEmptyRegistry(t *testing.T) {
+	r := newTestRegistry(t, "netease")
+	ctx := context.Background()
+	if r.DefaultName() != "" || len(r.Enabled()) != 0 {
+		t.Fatalf("default = %q, enabled = %d", r.DefaultName(), len(r.Enabled()))
+	}
+	if _, ok := r.DefaultRef("123"); ok {
+		t.Error("没有默认 provider 时纯数字 ID 无归属")
+	}
+	if _, _, ok := r.Match(ctx, "https://music.163.com/song?id=1"); ok {
+		t.Error("Match 应无结果")
+	}
+	if _, _, ok := r.MatchAutomatic(ctx, "netease:1"); ok {
+		t.Error("MatchAutomatic 应无结果")
+	}
+	if _, ok := r.MatchProvider(ctx, "netease", "1"); ok {
+		t.Error("MatchProvider 应无结果")
+	}
+	if _, ok := r.Lookup("ne"); ok {
+		t.Error("Lookup 应无结果")
+	}
+	if _, _, err := r.Search(ctx, "", "晴天", 10, 0); !errors.Is(err, ErrNoProvider) {
+		t.Errorf("未指定来源的搜索 = %v, want ErrNoProvider", err)
+	}
+	if _, _, err := r.Search(ctx, "netease", "晴天", 10, 0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("指定未安装来源的搜索 = %v, want ErrNotFound", err)
 	}
 }

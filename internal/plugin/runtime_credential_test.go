@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -276,18 +277,29 @@ func TestCredentialImportAfterValidation(t *testing.T) {
 	defer st.Close()
 	ctx := t.Context()
 	cfg := Config{
-		Dir: dir, Default: "missing",
+		Dir: dir, Default: "netease",
 		Runtime: RuntimeConfig{ScratchDir: t.TempDir(), MediaDir: t.TempDir()},
 		Plugins: map[string]Settings{"netease": {Config: []byte(`{"MUSIC_U":"fixture"}`)}},
 	}
+	// 同名插件让整组加载失败
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := filepath.Join(dir, "other.wasm")
+	if err := os.WriteFile(duplicate, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if m, err := Load(ctx, cfg, st, logrus.New(), nil); err == nil {
 		m.Close(ctx)
-		t.Fatal("accepted missing default provider")
+		t.Fatal("accepted duplicate plugin name")
 	}
 	if _, ok, err := st.PluginKVGet("netease", "music_u"); err != nil || ok {
 		t.Fatal("failed startup changed stored credentials")
 	}
-	cfg.Default = "netease"
+	if err := os.Remove(duplicate); err != nil {
+		t.Fatal(err)
+	}
 	m, err := Load(ctx, cfg, st, logrus.New(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,8 @@ var (
 	ErrAuthRequired = errors.New("authentication required")
 	ErrRateLimited  = errors.New("rate limited")
 	ErrNoResult     = errors.New("no result")
+	// ErrNoProvider 表示没有任何已启用的 provider。
+	ErrNoProvider = errors.New("no provider")
 )
 
 // NoAudioError 表示歌曲存在但当前账号/地区无法获取下载地址。

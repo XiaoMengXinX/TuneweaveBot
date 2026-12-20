@@ -4,18 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // Registry 管理已启用的 provider，并负责默认 provider 与 provider:id 解析。
+// 没有 provider 时默认 provider 为空，匹配无结果，未指定来源的搜索返回 ErrNoProvider。
 type Registry struct {
 	providers   map[string]Provider
 	order       []string
 	defaultName string
 }
 
-func NewRegistry(defaultName string, providers ...Provider) (*Registry, error) {
-	r := &Registry{providers: make(map[string]Provider, len(providers)), defaultName: defaultName}
+// NewRegistry 按注册顺序登记 provider。preferred 已注册时作为默认 provider，
+// 否则选择第一个 provider。
+func NewRegistry(preferred string, providers ...Provider) (*Registry, error) {
+	r := &Registry{providers: make(map[string]Provider, len(providers))}
 	for _, p := range providers {
 		name := p.Name()
 		if name == "" {
@@ -27,18 +31,21 @@ func NewRegistry(defaultName string, providers ...Provider) (*Registry, error) {
 		r.providers[name] = p
 		r.order = append(r.order, name)
 	}
-	if defaultName == "" && len(r.order) != 0 {
+	if _, ok := r.providers[preferred]; ok {
+		r.defaultName = preferred
+	} else if len(r.order) > 0 {
 		r.defaultName = r.order[0]
-	}
-	if _, ok := r.providers[r.defaultName]; !ok {
-		return nil, fmt.Errorf("默认 provider %q 未加载", r.defaultName)
 	}
 	return r, nil
 }
 
+// DefaultName 返回默认 provider 的名称，没有 provider 时为空。
 func (r *Registry) DefaultName() string { return r.defaultName }
 
-func (r *Registry) Default() Provider { return r.providers[r.defaultName] }
+// DefaultRef 把不带来源的歌曲 ID 归到默认 provider。
+func (r *Registry) DefaultRef(id string) (Ref, bool) {
+	return Ref{Provider: r.defaultName, ID: id}, r.defaultName != ""
+}
 
 func (r *Registry) Get(name string) (Provider, bool) {
 	p, ok := r.providers[name]
@@ -80,12 +87,10 @@ func (r *Registry) match(ctx context.Context, text string, automatic bool) (*Ref
 	if ref, p, ok := r.matchExplicit(ctx, text); ok {
 		return ref, p, true
 	}
-	order := make([]string, 0, len(r.order))
-	order = append(order, r.defaultName)
-	for _, name := range r.order {
-		if name != r.defaultName {
-			order = append(order, name)
-		}
+	// 默认 provider 优先，其余保持注册顺序
+	order := r.order
+	if i := slices.Index(order, r.defaultName); i > 0 {
+		order = slices.Concat([]string{r.defaultName}, order[:i], order[i+1:])
 	}
 	for _, name := range order {
 		p := r.providers[name]
@@ -248,7 +253,9 @@ func (r *Registry) Search(ctx context.Context, name, keyword string, limit, offs
 
 func (r *Registry) SearchLocale(ctx context.Context, name, keyword string, limit, offset int, locale string) ([]TrackSummary, int, error) {
 	if name == "" {
-		name = r.defaultName
+		if name = r.defaultName; name == "" {
+			return nil, 0, ErrNoProvider
+		}
 	}
 	p, ok := r.providers[name]
 	if !ok {

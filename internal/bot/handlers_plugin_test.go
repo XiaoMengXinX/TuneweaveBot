@@ -70,7 +70,7 @@ func TestPluginManagement(t *testing.T) {
 		searchPress(t, a.adminOnly(a.handleCallbackPlugin), tg, data, user, nil, time.Now())
 	}
 	text, list := a.pluginPage(a.pluginStatuses(), "list", 0)
-	if !strings.Contains(text, "已停用") || len(list.InlineKeyboard[0]) != 1 {
+	if !strings.Contains(text, "已停用") || len(list.InlineKeyboard[0]) != 2 || len(list.InlineKeyboard[1]) != 2 {
 		t.Fatalf("插件列表: %s, %+v", text, list)
 	}
 	ask := list.InlineKeyboard[1][1].CallbackData
@@ -95,8 +95,8 @@ func TestPluginManagement(t *testing.T) {
 		_, err := a.apiPluginSetEnabled(r, webapp.User{ID: 42})
 		return err
 	}
-	if disable("example", `{"enabled":false}`) == nil || disable("session", "{}") == nil {
-		t.Fatal("默认插件或缺少 enabled 时应拒绝变更")
+	if disable("session", "{}") == nil {
+		t.Fatal("缺少 enabled 时应拒绝变更")
 	}
 	checkConfig("[plugins.other]\nenabled = true\n", false)
 	_, details := a.pluginPage(a.pluginStatuses(), "detail", 1)
@@ -129,4 +129,11 @@ func TestPluginManagement(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkConfig("[plugins.other]\nauth_notify = false\nenabled = false\n", true)
+
+	// 当前默认音源也可以停用
+	a.pollCtx, a.reload = context.WithCancelCause(a.workCtx)
+	if err := disable("example", `{"enabled":false}`); err != nil {
+		t.Fatal(err)
+	}
+	checkConfig("[plugins.other]\nauth_notify = false\nenabled = false\n\n[plugins.example]\nenabled = false\n", true)
 }

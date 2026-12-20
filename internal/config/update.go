@@ -37,38 +37,72 @@ func SetPluginBool(path, section, key string, value bool) error {
 	if err != nil {
 		return err
 	}
-	literal := strconv.FormatBool(value)
-	insert, r, err := pluginPosition(data, section, key)
+	updated, err := setValue(data, []string{"plugins", section}, pluginHeader(section), key, strconv.FormatBool(value))
 	if err != nil {
 		return err
-	}
-	var updated string
-	if r.Length > 0 {
-		updated = string(data[:r.Offset]) + literal + string(data[r.Offset+r.Length:])
-	}
-	if updated == "" {
-		lines := strings.Split(string(data), "\n")
-		if insert < 0 {
-			lines = append(lines, "", pluginHeader(section))
-			insert = len(lines)
-		}
-		updated = strings.Join(slices.Insert(lines, insert, key+" = "+literal), "\n")
 	}
 	var check struct {
 		Plugins map[string]any `toml:"plugins"`
 	}
-	if err := toml.Unmarshal([]byte(updated), &check); err != nil {
+	if err := toml.Unmarshal(updated, &check); err != nil {
 		return fmt.Errorf("校验插件配置失败: %w", err)
 	}
 	values, _ := check.Plugins[section].(map[string]any)
 	if values[key] != value {
 		return fmt.Errorf("无法写入配置项 plugins.%s.%s", section, key)
 	}
-	return atomicWrite(path, []byte(updated))
+	return atomicWrite(path, updated)
 }
 
-// pluginPosition 返回表头后的插入行和现有键值的字节范围。
-func pluginPosition(data []byte, section, key string) (int, unstable.Range, error) {
+// SetDefaultPlugin 写入 [plugins] default，空字符串表示自动选择。
+func SetDefaultPlugin(path, name string) error {
+	// 环境变量会在加载时覆盖文件中的值，写入文件不会生效
+	if env := envPrefix + "PLUGINS_DEFAULT"; os.Getenv(env) != "" {
+		return fmt.Errorf("默认音源由环境变量 %s 指定，请修改或移除该变量", env)
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	updated, err := setValue(data, []string{"plugins"}, "[plugins]", "default", strconv.Quote(name))
+	if err != nil {
+		return err
+	}
+	var check struct {
+		Plugins struct {
+			Default string `toml:"default"`
+		} `toml:"plugins"`
+	}
+	if err := toml.Unmarshal(updated, &check); err != nil {
+		return fmt.Errorf("校验插件配置失败: %w", err)
+	}
+	if check.Plugins.Default != name {
+		return fmt.Errorf("无法写入配置项 plugins.default")
+	}
+	return atomicWrite(path, updated)
+}
+
+// setValue 替换 table 中 key 的值；键不存在时插到表头之后，表不存在时在文件末尾新建。
+// 保留原文件的注释和引号。
+func setValue(data []byte, table []string, header, key, literal string) ([]byte, error) {
+	insert, r, err := keyPosition(data, table, key)
+	if err != nil {
+		return nil, err
+	}
+	if r.Length > 0 {
+		return slices.Concat(data[:r.Offset], []byte(literal), data[r.Offset+r.Length:]), nil
+	}
+	line := key + " = " + literal
+	if insert < 0 {
+		return []byte(strings.TrimRight(string(data), "\n") + "\n\n" + header + "\n" + line + "\n"), nil
+	}
+	return []byte(strings.Join(slices.Insert(strings.Split(string(data), "\n"), insert, line), "\n")), nil
+}
+
+// keyPosition 返回表头后的插入行和现有键值的字节范围。
+func keyPosition(data []byte, target []string, key string) (int, unstable.Range, error) {
 	// 按解析后的键定位，保留原文件中的引号、注释和其他配置。
 	var parser unstable.Parser
 	parser.Reset(data)
@@ -83,12 +117,12 @@ func pluginPosition(data []byte, section, key string) (int, unstable.Range, erro
 		}
 		if node.Kind != unstable.KeyValue {
 			table = keys
-			if node.Kind == unstable.Table && slices.Equal(table, []string{"plugins", section}) {
+			if node.Kind == unstable.Table && slices.Equal(table, target) {
 				insert = parser.Shape(node.Child().Raw).Start.Line
 			}
 			continue
 		}
-		if key != "" && slices.Equal(append(table, keys...), []string{"plugins", section, key}) {
+		if slices.Equal(slices.Concat(table, keys), append(slices.Clone(target), key)) {
 			r := node.Value().Raw
 			return insert, r, nil
 		}

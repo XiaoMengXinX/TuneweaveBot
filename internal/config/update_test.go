@@ -94,7 +94,7 @@ func TestSetPluginEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[plugins.netease]\nenabled = false # 是否加载该插件\nlevel = \"hires\"\n\n\n[plugins.spotify]\nenabled = false"
+	want := "[plugins.netease]\nenabled = false # 是否加载该插件\nlevel = \"hires\"\n\n[plugins.spotify]\nenabled = false\n"
 	if string(got) != want {
 		t.Errorf("config = %q, want %q", got, want)
 	}
@@ -123,5 +123,54 @@ func TestQuotedPluginSetting(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != invalid {
 		t.Fatal("original config changed")
+	}
+}
+
+func TestSetDefaultPlugin(t *testing.T) {
+	for _, tt := range []struct {
+		name, original, value, want string
+	}{
+		{"replace", "[bot]\ntoken = \"x\"\n[plugins]\ndir = \"./plugins\"\ndefault = 'netease' # 默认音源\n\n[plugins.netease]\nenabled = true\n", "",
+			"[bot]\ntoken = \"x\"\n[plugins]\ndir = \"./plugins\"\ndefault = \"\" # 默认音源\n\n[plugins.netease]\nenabled = true\n"},
+		{"insert", "[bot]\ntoken = \"x\"\n[plugins] # 插件\ndir = \"./plugins\"\n", "qqmusic",
+			"[bot]\ntoken = \"x\"\n[plugins] # 插件\ndefault = \"qqmusic\"\ndir = \"./plugins\"\n"},
+		{"new table", "[bot]\ntoken = \"x\"\n\n[plugins.netease]\ndefault = \"keep\"\n", "netease",
+			"[bot]\ntoken = \"x\"\n\n[plugins.netease]\ndefault = \"keep\"\n\n[plugins]\ndefault = \"netease\"\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(path, []byte(tt.original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetDefaultPlugin(path, tt.value); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != tt.want {
+				t.Fatalf("config = %q, %v", got, err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Plugins.Default != tt.value {
+				t.Fatalf("default = %q", cfg.Plugins.Default)
+			}
+		})
+	}
+}
+
+func TestSetDefaultPluginEnvOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = "[plugins]\ndefault = \"netease\"\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TUNEWEAVE_PLUGINS_DEFAULT", "qqmusic")
+	if err := SetDefaultPlugin(path, ""); err == nil || !strings.Contains(err.Error(), "TUNEWEAVE_PLUGINS_DEFAULT") {
+		t.Fatalf("环境变量覆盖时应拒绝写入: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != original {
+		t.Fatalf("config = %q", got)
 	}
 }

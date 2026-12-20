@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -15,13 +16,14 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
-func buildPlugin(t *testing.T, pkg, out string) {
+// buildPlugin 把 pkg 构建为 WASM 插件，ldflags 追加到链接参数。
+func buildPlugin(t *testing.T, pkg, out string, ldflags ...string) {
 	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-trimpath", "-ldflags=-s -w", "-o", out, pkg)
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-trimpath", "-ldflags="+strings.Join(append([]string{"-s", "-w"}, ldflags...), " "), "-o", out, pkg)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=wasip1", "GOARCH=wasm")
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -82,14 +84,11 @@ func TestInstallUninstall(t *testing.T) {
 	if info := m.Info(); len(info) != 2 {
 		t.Fatalf("info = %+v", info)
 	}
-	if err := m.CheckDisable("netease"); err == nil {
-		t.Error("默认 provider 不能停用")
-	}
 	if err := m.CheckDisable("example"); err != nil {
 		t.Error(err)
 	}
-	if err := m.Uninstall("netease"); err == nil {
-		t.Error("默认 provider 不能卸载")
+	if err := m.CheckDisable("missing"); err == nil {
+		t.Error("不存在的插件不能停用")
 	}
 	if err := m.Uninstall("example"); err != nil {
 		t.Fatal(err)

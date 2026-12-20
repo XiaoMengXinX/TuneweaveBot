@@ -98,6 +98,10 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return false, err
 	}
+	// 插件目录在首次启动时创建，之后可直接安装插件
+	if err := os.MkdirAll(cfg.Plugins.Dir, 0o755); err != nil {
+		return false, fmt.Errorf("创建插件目录失败: %w", err)
+	}
 
 	st, err := store.Open(cfg.Database.Path, logging.GormLogger(log, cfg.Log.Level))
 	if err != nil {

@@ -39,6 +39,7 @@ var (
 	msgTooManyRequests  = webText{"请求过于频繁，请稍后再试", "Too many requests, please try again later"}
 	msgBadRequest       = webText{"请求格式错误", "Malformed request"}
 	msgUnknownProvider  = webText{"未知的平台", "Unknown platform"}
+	msgNoProvider       = webText{render.NoProvider, "No music source plugin is enabled. Ask an admin to install one."}
 	msgKeywordTooLong   = webText{"关键词太长", "Keyword is too long"}
 	msgInputKeyword     = webText{render.InputKeyword, "Please enter a keyword"}
 	msgSearchBusy       = webText{"搜索繁忙，请稍后再试", "Search is busy, please try again later"}

@@ -69,7 +69,7 @@ func (a *App) answerInlineMusic(ctx context.Context, query *models.InlineQuery, 
 		},
 	}, 60, &models.InlineQueryResultsButton{
 		Text:           render.TapMeToDown,
-		StartParameter: a.startParam(ref),
+		StartParameter: a.encodeRef(ref),
 	})
 }
 
@@ -122,7 +122,7 @@ func (a *App) answerInlineSearch(ctx context.Context, query *models.InlineQuery)
 			ID:                  fmt.Sprintf("%d", randomID+int64(i)),
 			Title:               item.Title,
 			Description:         textx.JoinNames(item.Artists),
-			InputMessageContent: &models.InputTextMessageContent{MessageText: a.musicCommand(item.Ref)},
+			InputMessageContent: &models.InputTextMessageContent{MessageText: "/music " + a.encodeRef(item.Ref)},
 		})
 	}
 	return a.answerInline(ctx, query.ID, results, 3600, nil)
@@ -136,14 +136,6 @@ func (a *App) answerInlineEmpty(ctx context.Context, query *models.InlineQuery) 
 			InputMessageContent: &models.InputTextMessageContent{MessageText: render.BotName},
 		},
 	}, 3600, nil)
-}
-
-// musicCommand 生成点击 inline 结果后发送的消息文本。
-func (a *App) musicCommand(ref provider.Ref) string {
-	if ref.Provider == a.providers.DefaultName() && ref.Sub == "" && isDigits(ref.ID) {
-		return "/music " + ref.ID
-	}
-	return "/music " + a.encodeRef(ref)
 }
 
 // inlineID 保证 1-64 字节。

@@ -31,8 +31,8 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	fmt.Fprintf(&b, "listen = %s               # 面板 HTTP 服务的监听地址，由 cloudflared 或反向代理转发到这里；保持只监听本机\n\n", strconv.Quote(d.WebApp.Listen))
 
 	b.WriteString("[plugins]\n")
-	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
-	b.WriteString("default = \"\"                             # 默认 provider，/music、/search 未指定时使用\n")
+	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz，不存在时自动创建；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
+	b.WriteString("default = \"\"                             # 默认音源，/music、/search 未指定平台时使用；留空自动选择第一个已启用的音源，也可在面板的插件页设置\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
 	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)

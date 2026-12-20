@@ -5,47 +5,30 @@ import (
 	"strings"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
-	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 )
 
-// Telegram start 参数仅允许 [A-Za-z0-9_-] 且不超过 64 字节；
-// 默认 provider 的数字 ID 保持原样以兼容旧链接。
-func (a *App) startParam(ref provider.Ref) string {
-	if ref.Provider == a.providers.DefaultName() && ref.Sub == "" && isDigits(ref.ID) && len(ref.ID) <= 64 {
-		return ref.ID
-	}
-	return a.encodeRef(ref)
-}
-
+// parseStartParam 解析 start 参数。纯数字是旧版链接，归到默认音源。
 func (a *App) parseStartParam(arg string) (provider.Ref, bool) {
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
 		return provider.Ref{}, false
 	}
 	if isDigits(arg) {
-		return provider.Ref{Provider: a.providers.DefaultName(), ID: arg}, true
+		return a.providers.DefaultRef(arg)
 	}
 	return a.decodeRef(arg)
 }
 
-// callbackRef 生成 callback data，兼容旧的 music <数字 ID>。
-func (a *App) callbackRef(ref provider.Ref) string {
-	if ref.Provider == a.providers.DefaultName() && ref.Sub == "" && isDigits(ref.ID) {
-		if data := "music " + ref.ID; len(data) <= 64 {
-			return data
-		}
-	}
-	return "music " + a.encodeRef(ref)
-}
-
-// parseRefArg 解析数字 ID 或编码引用；provider:id 形式交由调用方回退到 Match 处理。
+// parseRefArg 解析编码引用，纯数字 ID 归到默认音源；provider:id 形式交由调用方回退到 Match 处理。
 func (a *App) parseRefArg(arg string) (provider.Ref, bool) {
 	if isDigits(arg) {
-		return provider.Ref{Provider: a.providers.DefaultName(), ID: arg}, true
+		return a.providers.DefaultRef(arg)
 	}
 	return a.decodeRef(arg)
 }
 
+// encodeRef 把引用编码为 <来源 code>_<base64url>，只含 [A-Za-z0-9_-]，用于 start 参数、
+// 按钮和 /music 参数。引用始终带来源，默认音源变化后仍指向原来的歌曲。
 func (a *App) encodeRef(ref provider.Ref) string {
 	code := ref.Provider
 	if p, ok := a.providers.Get(ref.Provider); ok {
@@ -81,13 +64,6 @@ func (a *App) decodeRef(s string) (provider.Ref, bool) {
 		return provider.Ref{}, false
 	}
 	return ref, true
-}
-
-func (a *App) providerDisplayName(ref provider.Ref) string {
-	if p, ok := a.providers.Get(ref.Provider); ok {
-		return p.DisplayName()
-	}
-	return render.DefaultProviderName
 }
 
 func (a *App) refLink(ref provider.Ref) string {

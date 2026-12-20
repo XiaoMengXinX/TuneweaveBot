@@ -156,7 +156,7 @@ func TestRecognizeVoiceDownloadSlot(t *testing.T) {
 	a.http = http.DefaultClient
 	a.musicSem = semaphore.NewWeighted(1)
 	voice := &models.Voice{FileID: "voice"}
-	if _, failure := a.recognizeVoice(t.Context(), voice); failure != render.RecognizeFailed || rec.has("/getFile") {
+	if _, failure := a.recognizeVoice(t.Context(), voice); failure != render.RecognizeDisabled || rec.has("/getFile") {
 		t.Fatalf("disabled recognition: %q, requests: %v", failure, rec.paths)
 	}
 	checkSlot := func(stage string) {
