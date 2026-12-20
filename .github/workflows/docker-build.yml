@@ -16,7 +16,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
 
     steps:
       - name: Checkout repository
@@ -37,8 +36,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # latest 只跟随正式版，预发布版（标签含 -）只推送版本和 SHA 标签
+          flavor: latest=false
           tags: |
-                type=raw,value=latest
+                type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
                 type=ref,event=tag
                 type=sha
       - name: Build and push Docker image
