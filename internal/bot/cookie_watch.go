@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	tgb "github.com/go-telegram/bot"
@@ -68,9 +69,11 @@ func (a *App) watchCookie(ctx context.Context) {
 }
 
 func (a *App) checkCredentials(ctx context.Context) {
+	var checks sync.WaitGroup
 	for _, name := range a.auth.Names() {
-		a.checkCredential(ctx, name)
+		checks.Go(func() { a.checkCredential(ctx, name) })
 	}
+	checks.Wait()
 }
 
 func (a *App) checkCredential(ctx context.Context, name string) {

@@ -207,3 +207,40 @@ func TestLoginIgnoresLegacyPersist(t *testing.T) {
 		t.Fatal("login changed the config file")
 	}
 }
+
+type gatedAuthenticator struct {
+	fakeAuthenticator
+	started chan struct{}
+	wait    chan struct{}
+}
+
+func (a gatedAuthenticator) Status(ctx context.Context) (provider.AuthStatus, error) {
+	close(a.started)
+	select {
+	case <-a.wait:
+		return provider.AuthStatus{Authenticated: true}, nil
+	case <-ctx.Done():
+		return provider.AuthStatus{}, ctx.Err()
+	}
+}
+
+// 各平台的登录检查同时进行：两个平台互相等待对方开始，串行检查会一直卡住。
+func TestCheckCredentialsConcurrently(t *testing.T) {
+	a := newTestApp(nil)
+	first, second := make(chan struct{}), make(chan struct{})
+	a.auth = auth.New(
+		gatedAuthenticator{fakeAuthenticator{name: "first"}, first, second},
+		gatedAuthenticator{fakeAuthenticator{name: "second"}, second, first},
+	)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	a.checkCredentials(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("登录检查没有同时进行")
+	}
+	for _, name := range []string{"first", "second"} {
+		if a.auth.State(name) != "ok" {
+			t.Errorf("%s 登录状态 = %s", name, a.auth.State(name))
+		}
+	}
+}
