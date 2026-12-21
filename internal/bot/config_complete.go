@@ -2,6 +2,7 @@ package bot
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"strings"
 
@@ -14,9 +15,9 @@ import (
 
 // completeMissingConfig 检查插件声明但配置文件缺失的字段并补全：
 // stdin 是终端时提示用户确认，非终端时自动补全。
-func completeMissingConfig(cfg *config.Config, cfgPath string, schemas []plugin.PluginConfigSchema, log *logrus.Logger) {
+func completeMissingConfig(ctx context.Context, cfg *config.Config, cfgPath string, schemas []plugin.PluginConfigSchema, log *logrus.Logger) {
 	missing := config.MissingFields(cfg, schemas)
-	if len(missing) == 0 {
+	if len(missing) == 0 || ctx.Err() != nil {
 		return
 	}
 
@@ -29,9 +30,19 @@ func completeMissingConfig(cfg *config.Config, cfgPath string, schemas []plugin.
 	log.Infof("检测到配置缺失 %d 项: %s", len(fields), strings.Join(fields, ", "))
 
 	if isatty.IsTerminal(os.Stdin.Fd()) {
-		if !promptYes("是否将缺失项写入 " + cfgPath + "?（会保留原有内容与注释）") {
-			log.Infoln("已跳过配置补全")
+		// 终端读入可能一直等到回车，退出信号应能中断等待。
+		answer := make(chan bool, 1)
+		go func() {
+			answer <- promptYes("是否将缺失项写入 " + cfgPath + "?（会保留原有内容与注释）")
+		}()
+		select {
+		case <-ctx.Done():
 			return
+		case yes := <-answer:
+			if !yes {
+				log.Infoln("已跳过配置补全")
+				return
+			}
 		}
 	}
 	if err := config.CompleteConfig(cfgPath, missing); err != nil {

@@ -133,14 +133,16 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 	if items, ok := a.searches.get(key, time.Now()); ok {
 		return items, nil
 	}
-	// 共享的请求不随某一个调用方取消；插件调用本身受 [plugins] call_timeout 限制
-	shared := context.WithoutCancel(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// 共享搜索跟随 Bot 的任务生命周期，单个调用方离开不影响其他人。
 	result, err, _ := a.searches.group.Do(key.provider+"\x00"+key.locale+"\x00"+key.keyword, func() (any, error) {
 		if items, ok := a.searches.get(key, time.Now()); ok {
 			return items, nil
 		}
 		version := a.loginVersion(key.provider)
-		items, _, err := a.providers.SearchLocale(shared, key.provider, key.keyword, searchFetchLimit, 0, key.locale)
+		items, _, err := a.providers.SearchLocale(a.workCtx, key.provider, key.keyword, searchFetchLimit, 0, key.locale)
 		if err != nil {
 			if errors.Is(err, provider.ErrAuthRequired) {
 				a.setLoginStatus(key.provider, false, version)

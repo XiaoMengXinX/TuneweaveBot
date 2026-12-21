@@ -36,8 +36,8 @@ type webState struct {
 }
 
 // startWebApp 监听 [webapp] listen 并在后台提供面板服务，返回的函数停止接收新请求并等待
-// 在途请求结束，最多等待 timeout。baseCtx 在进程退出时取消。
-func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Duration) bool, err error) {
+// 在途请求结束。baseCtx 与在途任务共用取消信号。
+func (a *App) startWebApp(baseCtx context.Context) (stop func(context.Context) bool, err error) {
 	ln, err := net.Listen("tcp", a.cfg.WebApp.Listen)
 	if err != nil {
 		return nil, err
@@ -59,6 +59,7 @@ func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Durat
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    maxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ConnState:         a.trackWebConn,
 	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -66,16 +67,25 @@ func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Durat
 		}
 	}()
 	a.log.Printf("面板服务已启动: %s -> %s", a.cfg.WebApp.Listen, a.cfg.WebApp.URL)
-	return func(timeout time.Duration) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
+	return func(ctx context.Context) bool {
 		if err := srv.Shutdown(ctx); err != nil {
-			a.log.Warnln("等待面板请求结束超时，强制关闭")
+			a.log.Warnf("正在关闭剩余面板连接: %v", err)
 			_ = srv.Close()
 			return false
 		}
 		return true
 	}, nil
+}
+
+// Server.Close 只断开连接。处理函数返回后连接才进入 StateClosed，
+// 在这之前它仍可能使用插件、数据库或登记后台任务。
+func (a *App) trackWebConn(_ net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		a.inflight.Add(1)
+	case http.StateClosed, http.StateHijacked:
+		a.inflight.Done()
+	}
 }
 
 // setupWebAppEntry 把 bot 的 Menu Button 设为打开面板。
@@ -301,7 +311,7 @@ func (a *App) songDTO(s store.SongInfo) songDTO {
 }
 
 // goInflight 在后台执行 fn 并登记为在途任务，重载与退出时等它结束。
-// 只能在 HTTP 请求处理中调用：面板服务先于在途任务的等待停止，不会与 Wait 竞争。
+// 由已登记的面板请求或 Telegram handler 调用。
 func (a *App) goInflight(fn func(ctx context.Context)) {
 	a.inflight.Add(1)
 	go func() {

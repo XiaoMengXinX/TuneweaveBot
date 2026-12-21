@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -57,11 +58,10 @@ func main() {
 	}
 	_ = flags.Parse(os.Args[1:])
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	switch cmd := flags.Arg(0); cmd {
 	case "gen-config", "import-db", "plugin-call":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		// flag 遇到子命令即停止解析，子命令后的参数需再解析一次
 		_ = flags.Parse(flags.Args()[1:]) // ExitOnError：解析失败时已退出
 		run := func() error { return genConfig(ctx, *pluginDir) }
@@ -78,7 +78,14 @@ func main() {
 		return
 	}
 
-	for {
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	stopCtx, stop := context.WithCancel(workCtx)
+	defer stop()
+	stopSignals := listenForShutdown(stop, cancelWork)
+	defer stopSignals()
+
+	for stopCtx.Err() == nil {
 		cfg, err := config.Load(*cfgPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
@@ -94,20 +101,19 @@ func main() {
 			os.Exit(1)
 		}
 
-		result, err := bot.Run(ctx, cfg, *cfgPath, log, build, pluginHTTP)
+		result, err := bot.Run(workCtx, stopCtx, cfg, *cfgPath, log, build, pluginHTTP)
 		pluginHTTP.CloseIdleConnections()
-		if ctx.Err() != nil {
+		if err != nil && (stopCtx.Err() == nil || !errors.Is(err, context.Canceled)) {
+			log.Errorln(err)
+			closeLog()
+			os.Exit(1)
+		}
+		if stopCtx.Err() != nil || !result.Reload {
 			if result.Update != nil {
 				result.Update.Discard()
 			}
-			return
-		}
-		if err != nil {
-			log.Errorln(err)
-			os.Exit(1)
-		}
-		if !result.Reload {
-			return
+			closeLog()
+			break
 		}
 		if result.Update != nil {
 			log.Infof("正在切换到 TuneweaveBot %s", result.Update.Version)
@@ -119,6 +125,32 @@ func main() {
 		}
 		log.Println("/reload：重新加载配置中")
 		closeLog()
-		// 重载须复用信号 ctx，不能调用 stop
+	}
+	fmt.Fprintln(os.Stderr, "TuneweaveBot 已退出。")
+}
+
+func listenForShutdown(stop, cancelWork context.CancelFunc) func() {
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		first, ok := <-signals
+		if !ok {
+			return
+		}
+		name := "Ctrl+C"
+		if first == syscall.SIGTERM {
+			name = "SIGTERM"
+		}
+		fmt.Fprintf(os.Stderr, "\n收到%s，停止接收新请求，等待当前任务完成。再次按Ctrl+C或发送SIGTERM可取消剩余任务。\n", name)
+		stop()
+		if _, ok := <-signals; ok {
+			fmt.Fprintln(os.Stderr, "\n再次收到退出信号，正在取消剩余任务。")
+			cancelWork()
+			signal.Stop(signals)
+		}
+	}()
+	return func() {
+		signal.Stop(signals)
+		close(signals)
 	}
 }

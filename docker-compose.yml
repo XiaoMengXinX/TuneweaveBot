@@ -8,6 +8,7 @@ services:
        - tuneweave
 
   bot:
+    stop_grace_period: 11m
     image: ghcr.io/xiaomengxinx/tuneweavebot:latest
     environment:
       TUNEWEAVE_DATABASE_PATH: /app/data/cache.db

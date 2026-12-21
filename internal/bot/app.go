@@ -79,7 +79,7 @@ type App struct {
 	uploadClient  *http.Client              // 流式上传音频用，超时同 [bot] upload_timeout
 	pollCtx       context.Context           // 停止轮询时同时结束交互式登录
 	reload        context.CancelCauseFunc   // 停止接收新消息并触发重载
-	workCtx       context.Context           // handler 使用的 context，重载时不取消，进程退出时取消
+	workCtx       context.Context           // 在途任务只在强制退出或等待超时时取消
 	updateClient  *http.Client              // 官方 Release 使用宿主代理检查和下载主程序
 	updateMu      sync.Mutex                // 保护 updateOffers
 	updateOffers  map[string]updateOffer    // 更新按钮 token -> 待应用的更新
@@ -101,7 +101,8 @@ type RunResult struct {
 	Update *selfupdate.Update
 }
 
-func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Logger, build BuildInfo, client *http.Client) (RunResult, error) {
+// Run 在 stopCtx 取消时停止接收请求，ctx 取消时中断在途任务。
+func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *logrus.Logger, build BuildInfo, client *http.Client) (RunResult, error) {
 	cacheDir := "./cache"
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return RunResult{}, err
@@ -117,24 +118,23 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	}
 	defer st.Close()
 
-	runCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	// 重载时停止轮询和定时检查，在途 handler 继续使用 runCtx。
-	pollCtx, stopPolling := context.WithCancelCause(runCtx)
+	pollCtx, stopPolling := context.WithCancelCause(stopCtx)
 	defer stopPolling(nil)
 
 	log.AddHook(expectedErrorHook{})
 
-	plugins, err := plugin.Load(runCtx, pluginConfig(cfg, cacheDir), st, log, client)
+	plugins, err := plugin.Load(pollCtx, pluginConfig(cfg, cacheDir), st, log, client)
 	if err != nil {
 		return RunResult{}, err
 	}
 	defer plugins.Close(context.Background())
 
 	schemas := plugins.ConfigSchemas()
-	completeMissingConfig(cfg, cfgPath, schemas, log)
+	completeMissingConfig(pollCtx, cfg, cfgPath, schemas, log)
 	cfg.Plugins.ApplyAuthDefaults(schemas)
 
+	runCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
 	a := &App{
 		generation:   uint64(time.Now().UnixMicro()),
 		cfg:          cfg,
@@ -200,58 +200,53 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	a.tg = tg
 	a.cacheChat.Store(cfg.Bot.CacheChat)
 
-	me, err := tg.GetMe(runCtx)
+	me, err := tg.GetMe(pollCtx)
 	if err != nil {
 		return RunResult{}, err
 	}
 	a.me = me
-	a.usernames = botUsernames(runCtx, tg, me)
+	a.usernames = botUsernames(pollCtx, tg, me)
 	log.Printf("%s 验证成功，用户名: @%s", me.Username, strings.Join(a.usernames, ", @"))
 
 	a.registerHandlers(tg)
-	a.setupCommands(runCtx, tg)
-	stopWebApp := func(time.Duration) bool { return true }
+	a.setupCommands(pollCtx, tg)
+	stopWebApp := func(context.Context) bool { return true }
 	if cfg.WebApp.Enabled() {
 		if stopWebApp, err = a.startWebApp(runCtx); err != nil {
 			return RunResult{}, fmt.Errorf("启动面板服务失败: %w", err)
 		}
-		a.setupWebAppEntry(runCtx)
+		a.setupWebAppEntry(pollCtx)
 	}
 	a.checkCredentials(pollCtx)
-	a.notifyRollbacks(runCtx)
+	a.notifyRollbacks(pollCtx)
 	var watchers sync.WaitGroup
 	watchers.Go(func() { a.watchCookie(pollCtx) })
 	watchers.Go(func() { a.watchUpdates(pollCtx) })
 	tg.Start(pollCtx)
 
 	cause := context.Cause(pollCtx)
-	reload := runCtx.Err() == nil && errors.Is(cause, ErrReload)
-	timeout := exitDrainTimeout
+	reload := stopCtx.Err() == nil && errors.Is(cause, ErrReload)
 	if reload {
 		log.Infoln("已停止接收新消息，等待当前任务完成后重载")
-		timeout = reloadDrainTimeout
 	}
-	// 面板请求也会登记在途任务，先停止接收请求再等待。
-	deadline := time.Now().Add(timeout)
-	webDrained := stopWebApp(timeout)
-	drained := a.waitInflight(time.Until(deadline))
+	err = a.drain(stopWebApp, cancelWork)
 	watchers.Wait()
-	result := RunResult{Reload: reload}
+	result := RunResult{Reload: reload && err == nil && stopCtx.Err() == nil}
 	if restart, ok := cause.(*updateRestart); ok {
-		if reload && webDrained && drained {
+		if result.Reload && runCtx.Err() == nil {
 			result.Update = restart.update
 		} else {
 			log.Warnf("退出或等待请求超时，已取消主程序更新 %s", restart.update.Version)
 			restart.update.Discard()
 		}
 	}
-	return result, nil
+	return result, err
 }
 
 // 重载、退出前等待在途任务的上限。
 const (
-	reloadDrainTimeout = 10 * time.Minute
-	exitDrainTimeout   = 30 * time.Second
+	drainTimeout  = 10 * time.Minute
+	cancelTimeout = 30 * time.Second
 )
 
 // requestReload 停止接收新消息，在途任务完成后重新加载配置与插件。
@@ -260,19 +255,35 @@ func (a *App) requestReload() {
 	a.reload(ErrReload)
 }
 
-// waitInflight 最多等待 timeout 让在途 handler 结束。
-func (a *App) waitInflight(timeout time.Duration) bool {
+// 先停止接收面板请求，再等待所有在途任务。旧任务仍占用资源时禁止原地重载。
+func (a *App) drain(stopWebApp func(context.Context) bool, cancelWork context.CancelFunc) error {
+	ctx, cancel := context.WithTimeout(a.workCtx, drainTimeout)
+	defer cancel()
+	webDrained := stopWebApp(ctx)
 	done := make(chan struct{})
 	go func() {
 		a.inflight.Wait()
 		close(done)
 	}()
+	if webDrained {
+		select {
+		case <-done:
+			if ctx.Err() == nil {
+				return nil
+			}
+		case <-ctx.Done():
+		}
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		a.log.Warnln("等待任务完成超时，正在取消剩余任务")
+	}
+	cancelWork()
+	// 取消下载和上传后，让 handler 先释放临时文件和数据库连接。
 	select {
 	case <-done:
-		return true
-	case <-time.After(timeout):
-		a.log.Warnln("等待在途请求超时，强制关闭")
-		return false
+		return nil
+	case <-time.After(cancelTimeout):
+		return errors.New("任务收尾超时，正在强制关闭")
 	}
 }
 

@@ -232,8 +232,8 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 	a.addLoginSurface(m.Chat.ID, photo.ID)
 
 	editCaption := func(text string, markup models.ReplyMarkup) error {
-		// 终态提示即便会话已被取消/过期也要送达，用剥离取消信号的 ctx
-		editCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		// 会话结束后仍需发送终态提示，强制退出时取消。
+		editCtx, cancel := context.WithTimeout(a.workCtx, 5*time.Second)
 		defer cancel()
 		_, err := a.tg.EditMessageCaption(editCtx, &tgb.EditMessageCaptionParams{
 			ChatID:      m.Chat.ID,
@@ -275,8 +275,8 @@ func (a *App) runTokenLogin(ctx context.Context, auth provider.Authenticator, m 
 
 	token, ok := a.waitToken(ctx, m.Chat.ID, prompt.ID)
 	edit := func(text string) {
-		// 终态提示即便会话已被取消/过期也要送达，用剥离取消信号的 ctx
-		editCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		// 会话结束后仍需发送终态提示，强制退出时取消。
+		editCtx, cancel := context.WithTimeout(a.workCtx, 5*time.Second)
 		defer cancel()
 		if _, err := a.tg.EditMessageText(editCtx, &tgb.EditMessageTextParams{
 			ChatID:      m.Chat.ID,

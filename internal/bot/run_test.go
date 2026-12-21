@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirupsen/logrus"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 )
 
 // 全新目录、没有插件目录时 Run 能启动到开始轮询；重启后仍然如此，旧计划只迁移一次。
@@ -62,7 +64,7 @@ func TestRunWithoutPlugins(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			_, err := Run(ctx, cfg, cfgPath, log, BuildInfo{}, http.DefaultClient)
+			_, err := Run(t.Context(), ctx, cfg, cfgPath, log, BuildInfo{}, http.DefaultClient)
 			done <- err
 		}()
 		select {
@@ -97,7 +99,137 @@ func TestRunWithoutPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Run(t.Context(), cfg, cfgPath, log, BuildInfo{}, http.DefaultClient); err == nil || !strings.Contains(err.Error(), "插件目录") {
+	if _, err := Run(t.Context(), t.Context(), cfg, cfgPath, log, BuildInfo{}, http.DefaultClient); err == nil || !strings.Contains(err.Error(), "插件目录") {
 		t.Fatalf("插件目录不可用时应报错: %v", err)
 	}
+}
+
+func TestShutdownSkipsConfigCompletion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const src = "[plugins.demo]\n"
+	if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	schemas := []plugin.PluginConfigSchema{{
+		Name: "demo", Fields: []plugin.ConfigField{{Key: "language", Type: "string", Default: "en"}},
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	completeMissingConfig(ctx, config.Default(), path, schemas, logrus.New())
+	if got, err := os.ReadFile(path); err != nil || string(got) != src {
+		t.Fatalf("config after shutdown: %q, %v", got, err)
+	}
+}
+
+func TestForcedShutdownWaitsForWebHandler(t *testing.T) {
+	work, force := context.WithCancel(t.Context())
+	defer force()
+	a := &App{workCtx: work}
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	}))
+	srv.Config.ConnState = a.trackWebConn
+	srv.Start()
+	defer srv.Close()
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := srv.Client().Get(srv.URL)
+		if err == nil {
+			resp.Body.Close()
+		}
+		clientDone <- err
+	}()
+	select {
+	case err := <-clientDone:
+		close(release)
+		t.Fatalf("request ended before handler started: %v", err)
+	case <-started:
+	}
+	force()
+	result := make(chan error, 1)
+	go func() {
+		result <- a.drain(func(context.Context) bool {
+			_ = srv.Config.Close()
+			return false
+		}, force)
+	}()
+	<-clientDone
+	select {
+	case <-result:
+		close(release)
+		t.Fatal("shutdown finished while the handler was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTaskDrain(t *testing.T) {
+	for _, how := range []string{"finish", "interrupt", "timeout"} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				work, force := context.WithCancel(t.Context())
+				defer force()
+				a := &App{workCtx: work, log: logrus.New()}
+				release := make(chan struct{})
+				finished := make(chan bool, 1)
+				result := make(chan error, 1)
+				go func() {
+					result <- a.drain(func(ctx context.Context) bool {
+						// 模拟一个已接收的面板请求在退出期间登记下载。
+						a.goInflight(func(ctx context.Context) {
+							select {
+							case <-ctx.Done():
+								finished <- false
+							case <-release:
+								finished <- true
+							}
+						})
+						return true
+					}, force)
+				}()
+				synctest.Wait()
+				if len(result) != 0 || work.Err() != nil {
+					t.Fatal("task was interrupted before shutdown deadline")
+				}
+				switch how {
+				case "finish":
+					close(release)
+				case "interrupt":
+					force()
+				case "timeout":
+					time.Sleep(drainTimeout)
+				}
+				if err := <-result; err != nil {
+					t.Fatal(err)
+				}
+				if completed := <-finished; completed != (how == "finish") {
+					t.Fatalf("task completed = %v", completed)
+				}
+			})
+		})
+	}
+}
+
+func TestDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		work, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a := &App{workCtx: work, log: logrus.New()}
+		release := make(chan struct{})
+		defer close(release)
+		a.goInflight(func(context.Context) { <-release })
+		start := time.Now()
+		err := a.drain(func(ctx context.Context) bool {
+			<-ctx.Done()
+			return false
+		}, cancel)
+		if err == nil || work.Err() == nil || time.Since(start) != drainTimeout+cancelTimeout {
+			t.Fatalf("drain after %v: err=%v, work=%v", time.Since(start), err, work.Err())
+		}
+	})
 }
