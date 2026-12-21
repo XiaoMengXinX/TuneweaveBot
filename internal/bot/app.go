@@ -107,6 +107,7 @@ func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return RunResult{}, err
 	}
+	cleanDownloadTemps(cacheDir, log)
 	// 插件目录在首次启动时创建，之后可直接安装插件
 	if err := os.MkdirAll(cfg.Plugins.Dir, 0o755); err != nil {
 		return RunResult{}, fmt.Errorf("创建插件目录失败: %w", err)

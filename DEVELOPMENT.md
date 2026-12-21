@@ -61,6 +61,10 @@ go test ./internal/bot -run 'Login|Fallback'
 
 面板和Worker分别维护锁文件。在 `web/` 和 `worker/` 中分别执行 `npm outdated --package-lock-only` 和 `npm audit --package-lock-only`。若镜像不提供审计接口，可为审计命令指定 `--registry=https://registry.npmjs.org`。
 
+## 临时文件清理
+
+每个运行中的Bot应使用独立的 `cache/`。启动和重载时会清理上次遗留的 `song-<数字>` 任务目录、临时封面和下载中间文件。插件临时目录和WASM编译缓存由插件运行时管理。
+
 ## 跨平台录音匹配
 
 `internal/bot/fallback.go` 负责检索顺序和时长复核。`fallback_names.go` 按同一ID的多语言元数据核对歌名和艺人，`fallback_release.go` 在搜索署名或版本不完整时读取发行信息。新增匹配规则时同时保留正例和反例，尤其要区分现场版、重制年份和不同合作艺人。搜索缓存按平台、语言和关键词隔离，录音映射按来源ID和目标平台缓存，发行信息按平台、ID和语言缓存，封面只缓存缩略采样。

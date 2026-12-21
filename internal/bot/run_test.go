@@ -53,6 +53,10 @@ func TestRunWithoutPlugins(t *testing.T) {
 
 	want := "[bot]\n" + disabled + bot + plugins
 	for _, round := range []string{"首次启动", "重启"} {
+		const leftover = "cache/song-123"
+		if err := os.MkdirAll(leftover, 0700); err != nil {
+			t.Fatal(err)
+		}
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			t.Fatal(err)
@@ -82,6 +86,9 @@ func TestRunWithoutPlugins(t *testing.T) {
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatalf("%s: %v", round, err)
+		}
+		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+			t.Fatalf("%s: 临时目录未清理: %v", round, err)
 		}
 		if got, _ := os.ReadFile(cfgPath); string(got) != want {
 			t.Fatalf("%s: 迁移后的配置错误: %q", round, got)
