@@ -64,6 +64,8 @@ const days = (n: number, base: number, wobble: number): T.DayCount[] =>
   })
 
 let generation = 1
+let botVersion = 'v1.6.0'
+const canUpdateBot = params.get('docker') !== '1'
 const plugins: T.PluginInfo[] = [
   { name: 'netease', display_name: '网易云音乐', version: 'v1.4.1', build: 'a1b2c3d 2026-10-28 09:12:44', capabilities: ['provider', 'auth', 'recognize'], instances: 2, memory_bytes: 36 << 20, default: true, enabled: true, updatable: true, auth_check: true, auth_notify: true, path: 'plugins/netease.wasm.gz', auth: 'ok' },
   { name: 'qqmusic', display_name: 'QQ音乐', version: 'v0.3.0', build: '', capabilities: ['provider', 'auth'], instances: 2, memory_bytes: 23 << 20, default: false, enabled: true, updatable: false, auth_check: true, auth_notify: true, path: 'plugins/qqmusic.wasm', auth: 'guest' },
@@ -154,7 +156,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
   switch (route) {
     case 'GET /me':
       return {
-        id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: activeProviders(), generation: String(generation),
+        id: 42, name: '小孟', admin: isAdmin, bot: 'TuneweaveBot', providers: activeProviders(), version: botVersion, generation: String(generation),
       } satisfies T.Me
     case 'GET /overview':
       return {
@@ -195,7 +197,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
 
     case 'GET /admin/status':
       return {
-        version: 'v1.6.0',
+        version: botVersion,
         commit: 'def95a7c0ffee1234567890abcdef1234567890ab',
         build_time: '2026-11-16 10:24:08',
         runtime: 'go1.27.5',
@@ -313,6 +315,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
       return {}
     case 'GET /admin/plugins':
       return {
+        bot_version: canUpdateBot ? botVersion : undefined,
         plugins: plugins.map((p) => {
           if (p.enabled) return { ...p }
           return { ...p, display_name: p.name, version: '', capabilities: [], instances: 0, memory_bytes: 0 }
@@ -327,13 +330,30 @@ export async function handle(method: string, url: string, body: unknown): Promis
       applyDefault()
       generation++
       return {}
-    case 'POST /admin/plugins/check':
+    case 'POST /admin/plugins/check': {
       await wait(700)
-      return { updates: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], checked: 1, error: '' } satisfies T.UpdateCheck
-    case 'POST /admin/plugins/update':
+      const source = plugins.find((p) => p.enabled && p.updatable && p.name === 'netease')
+      return {
+        bot: canUpdateBot && botVersion === 'v1.6.0' ? { from: botVersion, to: 'v1.6.1', token: 'mock' } : undefined,
+        updates: source && source.version === 'v1.4.1'
+          ? [{ name: source.name, display_name: source.display_name, from: source.version, to: 'v1.4.2' }]
+          : [],
+        checked: Number(canUpdateBot) + Number(!!source),
+        error: '',
+      } satisfies T.UpdateCheck
+    }
+    case 'POST /admin/bot/update':
       await wait(1200)
+      botVersion = 'v1.6.1'
+      generation++
+      return { version: botVersion }
+    case 'POST /admin/plugins/update': {
+      await wait(1200)
+      const source = plugins.find((p) => p.name === 'netease')
+      if (source) source.version = 'v1.4.2'
       generation++
       return { results: [{ name: 'netease', display_name: '网易云音乐', from: 'v1.4.1', to: 'v1.4.2' }], reloading: true }
+    }
     case 'POST /admin/plugins/install':
       await wait(1200)
       plugins.push({ name: 'youtubemusic', display_name: 'YouTube Music', version: 'v1.6.1', build: '', capabilities: ['provider', 'auth'], instances: 2, memory_bytes: 18 << 20, default: false, enabled: true, updatable: true, auth_check: true, auth_notify: false, path: 'plugins/youtubemusic.wasm.gz', auth: 'guest' })

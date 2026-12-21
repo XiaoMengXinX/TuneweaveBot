@@ -1,7 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { toast } from '../components/Toast'
-import { get, post, type Me } from './api'
+import { get, post, type Me, type Plugins } from './api'
 import { haptic } from './telegram'
 import { t } from './i18n'
 
@@ -13,6 +13,12 @@ export function useDebounced<T>(value: T, ms = 250): T {
   }, [value, ms])
   return debounced
 }
+
+export const usePlugins = () => useQuery({
+  queryKey: ['admin', 'plugins'],
+  queryFn: () => get<Plugins>('/admin/plugins'),
+  refetchInterval: 10_000,
+})
 
 export interface SongRef {
   provider: string
@@ -78,10 +84,11 @@ async function awaitReload(generation: string) {
   }
 }
 
-export function useReloadMutation<T, V = void>({ mutationFn, onSuccess, shouldReload }: {
+export function useReloadMutation<T, V = void>({ mutationFn, onSuccess, shouldReload, onReload }: {
   mutationFn: (variables: V) => Promise<T>
   onSuccess?: (data: T) => void
   shouldReload?: (data: T) => boolean
+  onReload?: (data: T, me: Me) => void
 }) {
   const client = useQueryClient()
   return useMutation({
@@ -100,7 +107,8 @@ export function useReloadMutation<T, V = void>({ mutationFn, onSuccess, shouldRe
       }
       client.setQueryData(['me'], me)
       await client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
-      toast.ok(t.common.reloadDone)
+      if (onReload) onReload(data, me)
+      else toast.ok(t.common.reloadDone)
     },
     onError: (error) => toast.error(error),
   })

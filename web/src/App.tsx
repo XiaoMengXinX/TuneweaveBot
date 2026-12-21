@@ -14,6 +14,7 @@ import { Login } from './pages/admin/Login'
 import { Logs } from './pages/admin/Logs'
 import { PluginDetail, Plugins } from './pages/admin/Plugins'
 import { Stats } from './pages/admin/Stats'
+import { Updates } from './pages/admin/Updates'
 import { Overview } from './pages/Overview'
 import { Search } from './pages/Search'
 import { Songs } from './pages/Songs'
@@ -60,6 +61,8 @@ function AdminSubPage({ path, me }: { path: string; me: Me }) {
       return <Login />
     case 'plugins':
       return param ? <PluginDetail name={decodeURIComponent(param)} /> : <Plugins />
+    case 'updates':
+      return <Updates me={me} />
     case 'config':
       return <Config />
     case 'logs':

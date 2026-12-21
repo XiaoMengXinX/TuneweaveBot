@@ -79,6 +79,7 @@ export function Hub({ hidden }: { hidden: boolean }) {
           onClick={() => push('/admin/login')}
         />
         <NavCell icon="puzzle" title={t.hub.plugins} onClick={() => push('/admin/plugins')} />
+        <NavCell icon="refresh" title={t.updates.title} onClick={() => push('/admin/updates')} />
         <NavCell icon="file" title={t.hub.config} onClick={() => push('/admin/config')} />
         <NavCell icon="terminal" title={t.hub.logs} onClick={() => push('/admin/logs')} />
       </div>

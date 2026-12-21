@@ -23,7 +23,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("local_mode = false                      # API 开启 --local 且 bot 可读取其文件目录时启用\n")
 	fmt.Fprintf(&b, "upload_timeout = %s                 # 上传及其他 Telegram API 请求的总超时，须为正时长\n", tomlDuration(d.Bot.UploadTimeout))
 	b.WriteString("admin = []                              # 管理员用户 ID，可用 /rmcache /reload /checkupdate\n")
-	fmt.Fprintf(&b, "update_cron = %s                # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Bot.UpdateCron))
+	fmt.Fprintf(&b, "update_cron = %s                # 自动检查主程序和插件更新并通知管理员的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Bot.UpdateCron))
 	b.WriteString("cache_chat = 0                          # 缓存群 ID，Guest Mode 点歌时先把未缓存的歌曲上传到这里；0 为关闭，可用 /setcachechat 设置\n")
 	b.WriteString("debug = false                           # 在 [log] level 为 debug 时记录 Telegram Bot API 方法名\n\n")
 
@@ -33,7 +33,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 
 	b.WriteString("[plugins]\n")
 	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz，不存在时自动创建；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
-	b.WriteString("default = \"\"                             # 默认音源，/music、/search 未指定平台时使用；留空自动选择第一个已启用的音源，也可在面板的插件页设置\n")
+	b.WriteString("default = \"\"                             # 默认音源，/music、/search 未指定平台时使用；留空自动选择第一个已启用的音源，也可在面板的“插件管理”页设置\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
 	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)

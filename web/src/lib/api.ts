@@ -74,6 +74,7 @@ export interface Me {
   admin: boolean
   bot: string
   providers: Provider[]
+  version: string
   generation: string
 }
 
@@ -241,6 +242,7 @@ export interface PluginInfo {
 }
 
 export interface Plugins {
+  bot_version?: string
   plugins: PluginInfo[]
   /** 配置的默认音源，空串表示自动选择；当前生效的音源见 PluginInfo.default */
   default: string
@@ -256,6 +258,7 @@ export interface PluginUpdate {
 }
 
 export interface UpdateCheck {
+  bot?: { from: string; to: string; token: string }
   updates: PluginUpdate[]
   checked: number
   error: string

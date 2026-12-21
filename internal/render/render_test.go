@@ -189,7 +189,7 @@ func TestPluginStatusList(t *testing.T) {
 	}
 	out = PluginDetails(items[0]) + PluginDetails(items[1]) + PluginDetails(items[2])
 	for _, want := range []string{"网易云音乐</b> (<code>netease</code>)（默认）", "v1.0.0（7f302d5 2026-11-02T21:50:19Z）",
-		"常驻池容量 2", "登录：已登录", "自动更新：已启用", "v0.1.0（无构建信息）", "自动更新：未声明更新地址", "WASM线性内存：12.0 MB", "plugins/spare.wasm"} {
+		"常驻池容量 2", "登录：已登录", "在线更新：支持", "v0.1.0（无构建信息）", "在线更新：未声明更新地址", "WASM线性内存：12.0 MB", "plugins/spare.wasm"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("状态缺少 %q:\n%s", want, out)
 		}

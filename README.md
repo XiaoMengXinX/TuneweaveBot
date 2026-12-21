@@ -37,11 +37,15 @@ chmod +x TuneweaveBot
 ./TuneweaveBot -c config.toml
 ```
 
+官方Release二进制支持原地更新。管理员可在私聊发送 `/checkupdate`，或在面板的“更新”页检查新版。选择“更新主程序并重启”后，Bot会下载并校验文件，等当前任务完成再替换主程序。程序目录须可写，上一版保存在原文件名加 `.previous` 的文件中。
+
+Linux和macOS需要能为主程序创建硬链接，建议用程序文件的所有者运行。Windows更新时会启动新进程。使用自动拉起进程的服务管理器时，请通过服务管理器停机更新，避免重复启动。
+
 ### 安装插件
 
 Bot不带音源也能启动，安装并启用插件后即可点歌。从[官方插件](#官方插件)中挑选需要的平台，用下面任一方式安装。
 
-- 已[启用管理面板](#管理员操作)时，在面板的插件页粘贴插件下载地址。
+- 已[启用管理面板](#管理员操作)时，在面板的“插件管理”页粘贴插件下载地址。
 - 把 `.wasm.gz` 下载到 `plugins/` 目录，然后私聊Bot发送 `/reload`。
 
 ```sh
@@ -60,7 +64,7 @@ curl -fL -o plugins/qqmusic.wasm.gz \
 | Spotify | [TuneweaveBot-Spotify](https://github.com/XiaoMengXinX/TuneweaveBot-Spotify) | `/spotify 聿日箋秋` | `/login sp token` 提交 `sp_dc` |
 | YouTube Music | [TuneweaveBot-YouTubeMusic](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic) | `/ytmusic 春日影` | 支持访客模式，按需[提交Cookie](https://github.com/XiaoMengXinX/TuneweaveBot-YouTubeMusic#提取并提交cookie) |
 
-点击仓库链接查看下载地址和登录说明。安装多个平台时，Bot默认使用第一个已启用的音源。管理员可在面板的插件页指定默认音源，也可修改 `[plugins]` 下的 `default`，例如 `"qqmusic"`。
+点击仓库链接查看下载地址和登录说明。安装多个平台时，Bot默认使用第一个已启用的音源。管理员可在面板的“插件管理”页指定默认音源，也可修改 `[plugins]` 下的 `default`，例如 `"qqmusic"`。
 
 同时启用Spotify和YouTube Music后，Spotify未登录时会转到YouTube Music搜索。发送Spotify单曲链接时，Bot会尝试匹配同一歌曲。匹配失败可用 `/search ytm 歌名 艺人` 手动选择。
 
@@ -85,10 +89,14 @@ curl -fL -o plugins/qqmusic.wasm.gz \
 | 命令 | 用途 |
 | --- | --- |
 | `/login`、`/logout qq` | 登录音乐平台或退出共享账号 |
-| `/plugin`、`/checkupdate` | 管理插件、登录检查和提醒，检查插件更新 |
+| `/plugin`、`/checkupdate` | 管理插件、登录检查和提醒，检查主程序和插件更新 |
 | `/reload` | 等待当前任务完成后重载配置和插件 |
 | `/rmcache <ID或链接>` | 清除歌曲缓存 |
 | `/setcachechat <群ID>` | 设置Guest Mode缓存群，填 `0` 关闭 |
+
+默认每天04:00检查主程序和插件更新，发现新版会私聊通知管理员。主程序和插件分别确认后才会安装。在 `[bot]` 下设置 `update_cron = ""` 可关闭定时检查。Docker用户通过镜像更新主程序。
+
+升级时，Bot会自动把 `[plugins]` 下的 `update_cron` 移到 `[bot]`。通过环境变量设置检查时间的用户请改用 `TUNEWEAVE_BOT_UPDATE_CRON`。
 
 <details>
 <summary>启用Telegram管理面板</summary>

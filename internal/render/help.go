@@ -56,7 +56,7 @@ func Help(sources []HelpSource, commands []HelpCommand, botUsername string) stri
 	}
 
 	if len(sources) == 0 {
-		b.WriteString("\n<b>📦 可用来源</b>\n尚未启用音源插件，管理员可在面板的插件页安装\n")
+		b.WriteString("\n<b>📦 可用来源</b>\n尚未启用音源插件，管理员可在面板的“插件管理”页安装\n")
 	} else {
 		b.WriteString("\n<b>📦 可用来源</b>（写插件名或短 code）\n")
 		for _, s := range sources {
@@ -98,7 +98,7 @@ func PluginStatusList(items []PluginStatus) string {
 	var b strings.Builder
 	b.WriteString("<b>插件管理</b>\n")
 	if len(items) == 0 {
-		b.WriteString("\n尚未安装插件。可在面板的插件页安装，或将插件文件放入插件目录后发送 /reload")
+		b.WriteString("\n尚未安装插件。可在面板的“插件管理”页安装，或将插件文件放入插件目录后发送 /reload")
 		return b.String()
 	}
 	var total int64
@@ -142,9 +142,9 @@ func PluginDetails(p PluginStatus) string {
 	}
 	update := "未声明更新地址"
 	if p.Updatable {
-		update = "已启用"
+		update = "支持"
 	}
-	fmt.Fprintf(&b, "自动更新：%s\n文件：<code>%s</code>", update, Escape(p.Path))
+	fmt.Fprintf(&b, "在线更新：%s\n文件：<code>%s</code>", update, Escape(p.Path))
 	return b.String()
 }
 
