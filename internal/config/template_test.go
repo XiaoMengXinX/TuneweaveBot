@@ -26,6 +26,10 @@ func TestGenerateTemplate(t *testing.T) {
 	}}
 
 	out := GenerateTemplate(schemas)
+	bot, rest, _ := strings.Cut(string(out), "[webapp]")
+	if !strings.Contains(bot, "update_cron = ") || strings.Contains(rest, "update_cron = ") {
+		t.Fatal("更新计划应只出现在 [bot] 段")
+	}
 
 	if !strings.Contains(string(out), "[plugins.demo]") {
 		t.Fatal("模板缺少 [plugins.demo] 段")

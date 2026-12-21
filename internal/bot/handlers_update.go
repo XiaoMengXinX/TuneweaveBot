@@ -30,12 +30,12 @@ type updateOffer struct {
 	expires time.Time
 }
 
-// watchPluginUpdates 按 [plugins] update_cron 定时检查插件更新，有更新时通知管理员。
+// watchPluginUpdates 按 [bot] update_cron 定时检查插件更新，有更新时通知管理员。
 func (a *App) watchPluginUpdates(ctx context.Context) {
-	if a.cfg.Plugins.UpdateCron == "" || a.plugins == nil || len(a.cfg.Bot.Admin) == 0 {
+	if a.cfg.Bot.UpdateCron == "" || a.plugins == nil || len(a.cfg.Bot.Admin) == 0 {
 		return
 	}
-	sched, err := cron.ParseStandard(a.cfg.Plugins.UpdateCron)
+	sched, err := cron.ParseStandard(a.cfg.Bot.UpdateCron)
 	if err != nil {
 		a.log.Errorf("update_cron 不合法: %v", err)
 		return

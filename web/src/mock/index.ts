@@ -352,6 +352,7 @@ export async function handle(method: string, url: string, body: unknown): Promis
             { key: 'local_mode', value: 'false', secret: false, set: false },
             { key: 'upload_timeout', value: '2m0s', secret: false, set: false },
             { key: 'cache_chat', value: String(cacheChat), secret: false, set: false },
+            { key: 'update_cron', value: '0 4 * * *', secret: false, set: false },
           ] },
           { name: 'webapp', items: [
             { key: 'listen', value: '127.0.0.1:8080', secret: false, set: false },
@@ -363,7 +364,6 @@ export async function handle(method: string, url: string, body: unknown): Promis
             { key: 'instances', value: '2', secret: false, set: false },
             { key: 'call_timeout', value: '30s', secret: false, set: false },
             { key: 'proxy', value: 'http://***@127.0.0.1:7890', secret: false, set: false },
-            { key: 'update_cron', value: '0 4 * * *', secret: false, set: false },
           ] },
           { name: 'plugins.netease', items: [
             { key: 'enabled', value: 'true', secret: false, set: false },

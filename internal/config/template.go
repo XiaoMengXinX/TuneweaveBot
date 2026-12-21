@@ -23,6 +23,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("local_mode = false                      # API 开启 --local 且 bot 可读取其文件目录时启用\n")
 	fmt.Fprintf(&b, "upload_timeout = %s                 # 上传及其他 Telegram API 请求的总超时，须为正时长\n", tomlDuration(d.Bot.UploadTimeout))
 	b.WriteString("admin = []                              # 管理员用户 ID，可用 /rmcache /reload /checkupdate\n")
+	fmt.Fprintf(&b, "update_cron = %s                # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Bot.UpdateCron))
 	b.WriteString("cache_chat = 0                          # 缓存群 ID，Guest Mode 点歌时先把未缓存的歌曲上传到这里；0 为关闭，可用 /setcachechat 设置\n")
 	b.WriteString("debug = false                           # 在 [log] level 为 debug 时记录 Telegram Bot API 方法名\n\n")
 
@@ -40,7 +41,6 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	b.WriteString("allow_private_networks = false          # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）\n")
 	b.WriteString("fs_dir = \"\"                              # 供所有插件按相对路径读取的只读目录。留空时仍可使用共享临时目录 /scratch\n")
 	b.WriteString("proxy = \"\"                               # 所有插件接口请求共用的代理，留空保留环境代理；可在 [plugins.<name>] 中用 proxy 为单个插件另设。音频与封面下载不经过它\n")
-	fmt.Fprintf(&b, "update_cron = %s                # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭\n", strconv.Quote(d.Plugins.UpdateCron))
 
 	for _, s := range schemas {
 		b.WriteString("\n")

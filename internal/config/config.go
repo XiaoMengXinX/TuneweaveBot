@@ -9,14 +9,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
-
 	"github.com/robfig/cron/v3"
+	"github.com/sirupsen/logrus"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 )
@@ -45,6 +46,7 @@ type BotConfig struct {
 	LocalMode     bool     `toml:"local_mode"`
 	UploadTimeout Duration `toml:"upload_timeout"`
 	CacheChat     int64    `toml:"cache_chat"`
+	UpdateCron    string   `toml:"update_cron"`
 }
 
 // proxyURL 校验代理字符串，返回解析结果；空值表示保留默认传输行为。
@@ -103,7 +105,6 @@ type PluginsConfig struct {
 	AllowPrivateNetworks bool     `toml:"allow_private_networks"`
 	Proxy                string   `toml:"proxy"`
 	FSDir                string   `toml:"fs_dir"`
-	UpdateCron           string   `toml:"update_cron"`
 	// Config 保存每个插件的独立配置段 [plugins.<name>]，直接传给对应插件。
 	Config map[string]map[string]any `toml:"-"`
 	// Settings 保存 [plugins.<name>] 中由宿主解释的键。
@@ -142,7 +143,7 @@ func (s PluginSettings) AuthNotifyEnabled() bool {
 var pluginsHostKeys = map[string]bool{
 	"dir": true, "default": true, "instances": true,
 	"call_timeout": true, "memory_mb": true, "http_max_bytes": true,
-	"allow_private_networks": true, "proxy": true, "fs_dir": true, "update_cron": true,
+	"allow_private_networks": true, "proxy": true, "fs_dir": true,
 }
 
 // maxMemoryMB 是 wasm32 线性内存的寻址上限（4GiB）。
@@ -187,6 +188,7 @@ func Default() *Config {
 		Bot: BotConfig{
 			APIURL:        "https://api.telegram.org",
 			UploadTimeout: Duration(120 * time.Second),
+			UpdateCron:    "0 4 * * *",
 		},
 		WebApp: WebAppConfig{
 			Listen: "127.0.0.1:8080",
@@ -198,7 +200,6 @@ func Default() *Config {
 			CallTimeout:  Duration(30 * time.Second),
 			MemoryMB:     128,
 			HTTPMaxBytes: 16 << 20,
-			UpdateCron:   "0 4 * * *",
 		},
 		Database: DatabaseConfig{
 			Path: "cache.db",
@@ -215,11 +216,17 @@ func Default() *Config {
 	}
 }
 
-// Load 严格解析 TOML，并应用默认值及环境变量覆盖
+// Load 迁移旧配置，严格解析 TOML，应用默认值及环境变量覆盖。校验成功后才写回文件。
 func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	original, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	data, err := migrateUpdateCron(original)
+	if err != nil {
+		return nil, fmt.Errorf("解析 %s 失败: %w", path, err)
 	}
 	// 先把每个插件的独立段 [plugins.<name>] 从 [plugins] 中剥离，
 	// 使宿主字段仍能走严格模式校验拼写，而子表交给插件按需解释。
@@ -250,6 +257,15 @@ func Load(path string) (*Config, error) {
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if !bytes.Equal(original, data) {
+		target, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			err = atomicWrite(target, data)
+		}
+		if err != nil {
+			logrus.Warnf("无法写回 %s，本次仍按迁移后的 [bot] update_cron 运行: %v", path, err)
+		}
 	}
 	return cfg, nil
 }
@@ -367,6 +383,11 @@ func (c *Config) Validate() error {
 	if c.Bot.UploadTimeout <= 0 {
 		return fmt.Errorf("配置项 [bot] upload_timeout 必须为正时长")
 	}
+	if c.Bot.UpdateCron != "" {
+		if _, err := cron.ParseStandard(c.Bot.UpdateCron); err != nil {
+			return fmt.Errorf("配置项 [bot] update_cron 不合法: %w", err)
+		}
+	}
 	if _, err := proxyURL("plugins", c.Plugins.Proxy); err != nil {
 		return err
 	}
@@ -398,11 +419,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Plugins.HTTPMaxBytes <= 0 {
 		return fmt.Errorf("配置项 [plugins] http_max_bytes 必须为正整数")
-	}
-	if c.Plugins.UpdateCron != "" {
-		if _, err := cron.ParseStandard(c.Plugins.UpdateCron); err != nil {
-			return fmt.Errorf("配置项 [plugins] update_cron 不合法: %w", err)
-		}
 	}
 	if c.Database.Path == "" {
 		return fmt.Errorf("配置项 [database] path 不能为空")

@@ -16,7 +16,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
 )
 
-// 全新目录、没有插件目录时 Run 能启动到开始轮询；重启后仍然如此，配置文件保持原样。
+// 全新目录、没有插件目录时 Run 能启动到开始轮询；重启后仍然如此，旧计划只迁移一次。
 func TestRunWithoutPlugins(t *testing.T) {
 	polling := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,17 +39,24 @@ func TestRunWithoutPlugins(t *testing.T) {
 
 	t.Chdir(t.TempDir())
 	const cfgPath = "config.toml"
-	content := "[bot]\ntoken = \"1:test\"\napi_url = \"" + srv.URL + "\"\n\n[plugins]\ndir = \"./plugins\"\ndefault = \"netease\"\nupdate_cron = \"\"\n"
+	bot := "token = \"1:test\"\napi_url = \"" + srv.URL + "\"\n\n"
+	const plugins = "[plugins]\ndir = \"./plugins\"\ndefault = \"netease\"\n"
+	const disabled = "update_cron = \"\"\n"
+	content := "[bot]\n" + bot + plugins + disabled
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 
+	want := "[bot]\n" + disabled + bot + plugins
 	for _, round := range []string{"首次启动", "重启"} {
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if cfg.Bot.UpdateCron != "" {
+			t.Fatalf("%s: 定时检查应保持关闭", round)
 		}
 		cfg.Log.Path = filepath.Join(t.TempDir(), "log")
 		ctx, cancel := context.WithCancel(t.Context())
@@ -74,9 +81,9 @@ func TestRunWithoutPlugins(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("%s: %v", round, err)
 		}
-	}
-	if got, _ := os.ReadFile(cfgPath); string(got) != content {
-		t.Fatalf("配置文件被改写: %q", got)
+		if got, _ := os.ReadFile(cfgPath); string(got) != want {
+			t.Fatalf("%s: 迁移后的配置错误: %q", round, got)
+		}
 	}
 
 	// 插件目录的路径被普通文件占用时报错并指出原因

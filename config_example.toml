@@ -8,6 +8,7 @@ api_url = "https://api.telegram.org"          # 自建 Bot API 时修改
 local_mode = false                           # API 开启 --local 且 bot 可读取其文件目录时启用
 upload_timeout = "120s"                      # 上传及其他 Telegram API 请求的总超时，须为正时长
 admin = [123456789]                           # 管理员用户 ID，替换成自己的，可用 /rmcache /reload /checkupdate
+update_cron = "0 4 * * *"                      # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭；也可用 /checkupdate 手动检查
 cache_chat = 0                                # 缓存群 ID，Guest Mode 点歌时先把未缓存的歌曲上传到这里；0 为关闭，可用 /setcachechat 设置
 debug = false                                 # 在 [log] level 为 debug 时记录 Telegram Bot API 方法名
 
@@ -27,7 +28,6 @@ proxy = ""                       # 所有插件接口请求共用的代理，留
 # proxy 支持 http://host[:port]、https://host[:port]、socks5://host[:port]、socks5h://host[:port]
 # 可选认证，如 http://user:password@127.0.0.1:8080 或 socks5://127.0.0.1:1080；不允许路径、query、fragment
 fs_dir = ""                      # 供所有插件按相对路径读取的只读目录。留空时仍可使用共享临时目录 /scratch
-update_cron = "0 4 * * *"        # 自动检查插件更新的 cron 表达式（5 段或 @daily 等），留空关闭；也可用 /checkupdate 手动检查
 
 # 每个插件一个独立配置段 [plugins.<插件名>]（插件名是文件名去掉 .wasm / .wasm.gz）。
 # enabled、auth_check、auth_notify、instances、memory_mb、proxy 由宿主解释。
