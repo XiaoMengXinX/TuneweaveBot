@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -26,15 +25,12 @@ func (f *Formatter) Format(entry *logrus.Entry) ([]byte, error) {
 }
 
 type dailyFileWriter struct {
-	mu  sync.Mutex
 	dir string
 	day string
 	f   *os.File
 }
 
 func (w *dailyFileWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	day := time.Now().Local().Format("2006-01-02")
 	if w.f == nil || day != w.day {
 		if err := os.MkdirAll(w.dir, 0o755); err != nil {
@@ -52,7 +48,8 @@ func (w *dailyFileWriter) Write(p []byte) (int, error) {
 	return w.f.Write(p)
 }
 
-func Setup(level, dir string) *logrus.Logger {
+// Setup 返回 logger 和重载前关闭文件输出的函数。
+func Setup(level, dir string) (*logrus.Logger, func()) {
 	l := logrus.New()
 	l.SetFormatter(&Formatter{})
 	l.SetReportCaller(true)
@@ -61,8 +58,15 @@ func Setup(level, dir string) *logrus.Logger {
 		panic(err)
 	}
 	l.SetLevel(lvl)
-	l.SetOutput(io.MultiWriter(os.Stdout, &dailyFileWriter{dir: dir}))
-	return l
+	writer := &dailyFileWriter{dir: dir}
+	l.SetOutput(io.MultiWriter(os.Stdout, writer))
+	return l, func() {
+		// logrus 串行执行写入和 SetOutput，切换后旧任务的日志只写到终端。
+		l.SetOutput(os.Stdout)
+		if writer.f != nil {
+			_ = writer.f.Close()
+		}
+	}
 }
 
 // debug 记录全部 SQL，info 仅记录慢查询和错误
