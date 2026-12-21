@@ -106,6 +106,8 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 `[plugins] instances`，默认 2），再以 manifest 的 `resources.instances` 为上限，最多 16。
 单个实例的内存上限取 `[plugins.<name>] memory_mb`，未设置时用 `[plugins] memory_mb`（默认 128）。
 
+宿主按WASM内容、wazero版本和运行平台将编译结果保存在 `cache/plugin-compiled`，重启或重载时复用。该目录包含可执行代码，只允许宿主写入。每次成功加载后，宿主会清理wazero升级或插件更新、停用、移除后留下的旧缓存。缓存读写失败时，宿主记录警告并直接编译。
+
 宿主在实例分配、扩容和释放时更新每个插件的线性内存计数。`/plugin` 和管理面板读取同一份计数，包含常驻与临时实例，排除预留地址空间、编译缓存和宿主缓冲区。插件内部GC释放对象后，已分配的WASM页仍计入总量，直到实例销毁。
 
 `provider.resolve` 与 `recognizer.recognize` 是重任务，不占用常驻池：每次调用都新建一个

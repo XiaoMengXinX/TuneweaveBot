@@ -329,3 +329,101 @@ func TestManifestRejectsUnsupportedABI(t *testing.T) {
 		t.Fatalf("不兼容的 ABI 应被拒绝: %v", err)
 	}
 }
+
+func TestCompileCache(t *testing.T) {
+	e := newLifecycleEnv(t, "netease", "qqmusic")
+	cfg := e.config("")
+	dir := t.TempDir()
+	cfg.Runtime.CompileCacheDir = dir
+	reload := func(want string) {
+		t.Helper()
+		e.logs.Reset()
+		m, err := Load(t.Context(), cfg, e.store, e.log, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close(context.Background())
+		e.expectDefault(m, want)
+	}
+	cacheDir := func() string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+			t.Fatalf("编译缓存 = %v, %v", entries, err)
+		}
+		return filepath.Join(dir, entries[0].Name())
+	}
+
+	r, err := NewRuntime(t.Context(), cfg.Runtime, e.store, e.log, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 合法的空模块能编译，但缺少插件导出。
+	if _, err := r.inspect(t.Context(), []byte("\x00asm\x01\x00\x00\x00"), "install"); err == nil {
+		t.Fatal("缺少导出的模块应被拒绝")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("试加载留下了编译缓存: %v, %v", entries, err)
+	}
+
+	e.place("netease")
+	reload("netease")
+	first := cacheDir()
+	wasm, err := os.ReadFile(e.sources["netease"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, compileCacheKey(wasm, "v0.1.0"))
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reload("netease")
+	if cacheDir() != first {
+		t.Fatal("重载时缓存目录改变")
+	}
+
+	// 编译后端会写入机器码，解释器后端只创建目录。
+	files, err := filepath.Glob(filepath.Join(first, "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) > 0 {
+		if err := os.Truncate(files[0], 0); err != nil {
+			t.Fatal(err)
+		}
+		reload("netease")
+		if !e.warned("改为直接编译") {
+			t.Fatal("损坏的缓存应触发直接编译")
+		}
+		if _, err := os.Stat(first); !os.IsNotExist(err) {
+			t.Fatalf("损坏的缓存未清理: %v", err)
+		}
+		reload("netease")
+	}
+
+	// 文件名不变，替换插件内容。
+	e.sources["netease"] = e.sources["qqmusic"]
+	e.place("netease")
+	reload("qqmusic")
+	if cacheDir() == first {
+		t.Fatal("替换插件后仍保留旧缓存")
+	}
+
+	if err := os.Remove(filepath.Join(e.dir, "netease.wasm")); err != nil {
+		t.Fatal(err)
+	}
+	reload("")
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("移除插件后编译缓存 = %v, %v", entries, err)
+	}
+
+	e.place("qqmusic")
+	cfg.Runtime.CompileCacheDir = filepath.Join(dir, "file")
+	if err := os.WriteFile(cfg.Runtime.CompileCacheDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reload("qqmusic")
+	if !e.warned("改为直接编译") {
+		t.Fatal("缓存不可用时应告警")
+	}
+}

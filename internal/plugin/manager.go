@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -144,12 +146,43 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		}
 	}
 	m.auths = auth.New(authenticators...)
+	m.pruneCompileCache()
+	if len(m.plugins) > 0 {
+		// 加载后尽早归还编译和实例初始化占用的临时堆。
+		debug.FreeOSMemory()
+	}
 	for _, p := range m.plugins {
 		if err := os.Remove(backupPath(p.path)); err != nil && !os.IsNotExist(err) {
 			m.runtime.log.Warnf("删除插件 %s 的更新备份失败: %v", p.manifest.Name, err)
 		}
 	}
 	return nil
+}
+
+var compileCacheDirName = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// 只在整批插件加载成功后清理旧版本，保留回滚后实际使用的缓存。
+func (m *Manager) pruneCompileCache() {
+	dir := m.runtime.cfg.CompileCacheDir
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keep := make(map[string]bool, len(m.plugins))
+	for _, p := range m.plugins {
+		keep[p.cacheKey] = true
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || keep[entry.Name()] || !compileCacheDirName.MatchString(entry.Name()) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			m.runtime.log.Warnf("清理插件编译缓存失败: %v", err)
+		}
+	}
 }
 
 func pluginFiles(dir string) ([]string, error) {

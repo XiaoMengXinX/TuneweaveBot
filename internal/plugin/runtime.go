@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +44,7 @@ type RuntimeConfig struct {
 	MediaDir             string // 插件经 media.* 写入的音频落盘目录
 	FSDir                string // 只读挂进沙箱的宿主目录（插件按相对路径读，如密钥、设备文件）
 	ScratchDir           string // 可写挂进沙箱 ScratchMount 的宿主目录
+	CompileCacheDir      string // 宿主专用的编译缓存目录，留空时不缓存
 }
 
 const ScratchMount = "/scratch"
@@ -106,11 +110,15 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 }
 
 // newEngine 建立一个带 WASI 与 host 模块的 wazero 运行时。内存上限是运行时级的设置，
-// 所以每个插件各用一个，上限才能按插件区分。
-func (r *Runtime) newEngine(ctx context.Context, memoryMB int) (wazero.Runtime, error) {
-	engine := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
+// 所以每个插件各用一个，上限才能按插件区分。cache 为 nil 时不缓存编译结果。
+func (r *Runtime) newEngine(ctx context.Context, memoryMB int, cache wazero.CompilationCache) (wazero.Runtime, error) {
+	config := wazero.NewRuntimeConfig().
 		WithCloseOnContextDone(true).
-		WithMemoryLimitPages(uint32(memoryMB)*16)) // 1 page = 64KiB
+		WithMemoryLimitPages(uint32(memoryMB) * 16) // 1 page = 64KiB
+	if cache != nil {
+		config = config.WithCompilationCache(cache)
+	}
+	engine := wazero.NewRuntimeWithConfig(ctx, config)
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, engine); err != nil {
 		_ = engine.Close(ctx)
 		return nil, err
@@ -289,6 +297,8 @@ type Plugin struct {
 	path         string // 加载时的 wasm 文件路径，更新时原地替换
 	engine       wazero.Runtime
 	compiled     wazero.CompiledModule
+	cache        wazero.CompilationCache // 未配置编译缓存目录时为 nil
+	cacheKey     string                  // 编译缓存的子目录名，由 wasm 内容决定
 	memory       memoryAllocator
 	memoryMB     int    // 单个实例的内存上限
 	recycleAt    uint64 // 常驻实例的内存超过这个字节数时换成新实例
@@ -326,7 +336,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 
 	probe, manifest, err := r.probe(ctx, p, pluginNameHint(wasmPath))
 	if err != nil {
-		_ = p.engine.Close(ctx)
+		p.release(ctx)
 		return nil, err
 	}
 	p.manifest = manifest
@@ -340,7 +350,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 
 	if err := p.initFirst(ctx, probe, settings.Config); err != nil {
 		r.discard(ctx, probe)
-		_ = p.engine.Close(ctx)
+		p.release(ctx)
 		return nil, err
 	}
 
@@ -366,9 +376,50 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	return p, nil
 }
 
-// compile 建立插件自己的运行时并编译 wasm。
+// wazero 会在缓存目录内按版本和平台另建子目录。外层键也包含这两项，
+// 这样升级运行时后，旧目录会和不再加载的插件缓存一起清理。
+var wazeroVersion = func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/tetratelabs/wazero" {
+				return dep.Version
+			}
+		}
+	}
+	return "dev"
+}()
+
+func compileCacheKey(wasm []byte, version string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s/%s/%s\x00", version, runtime.GOOS, runtime.GOARCH)
+	h.Write(wasm)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// wazero 的磁盘缓存读写错误也会使 CompileModule 失败。此时直接编译，插件仍可使用。
 func (p *Plugin) compile(ctx context.Context, wasm []byte) error {
-	engine, err := p.runtime.newEngine(ctx, p.memoryMB)
+	dir := p.runtime.cfg.CompileCacheDir
+	if dir == "" {
+		return p.compileModule(ctx, wasm, nil)
+	}
+	key := compileCacheKey(wasm, wazeroVersion)
+	cache, err := wazero.NewCompilationCacheWithDir(filepath.Join(dir, key))
+	if err == nil {
+		if err = p.compileModule(ctx, wasm, cache); err == nil {
+			p.cacheKey = key
+			return nil
+		}
+		_ = cache.Close(ctx)
+	}
+	if compileErr := p.compileModule(ctx, wasm, nil); compileErr != nil {
+		return compileErr
+	}
+	p.runtime.log.Warnf("使用插件编译缓存失败，改为直接编译: %v", err)
+	return nil
+}
+
+func (p *Plugin) compileModule(ctx context.Context, wasm []byte, cache wazero.CompilationCache) error {
+	engine, err := p.runtime.newEngine(ctx, p.memoryMB, cache)
 	if err != nil {
 		return err
 	}
@@ -377,12 +428,16 @@ func (p *Plugin) compile(ctx context.Context, wasm []byte) error {
 		_ = engine.Close(ctx)
 		return err
 	}
-	if err := checkExports(compiled); err != nil {
-		_ = engine.Close(ctx)
-		return err
-	}
-	p.engine, p.compiled = engine, compiled
+	p.engine, p.compiled, p.cache = engine, compiled, cache
 	return nil
+}
+
+// 使用 CompilationCache 时，wazero 把编译引擎的生命周期交给缓存管理。
+func (p *Plugin) release(ctx context.Context) {
+	_ = p.engine.Close(ctx)
+	if p.cache != nil {
+		_ = p.cache.Close(ctx)
+	}
 }
 
 func checkExports(module wazero.CompiledModule) error {
@@ -425,6 +480,9 @@ func instanceCount(configured, manifestWant int) int {
 // probe 实例化一个探测实例并读取、校验 manifest；失败时探测实例已销毁。
 // 探测阶段禁止 HTTP（空白名单）并加超时，防止插件卡住启动。
 func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*instance, Manifest, error) {
+	if err := checkExports(p.compiled); err != nil {
+		return nil, Manifest{}, err
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
 	defer cancel()
 	inst, err := r.instantiate(probeCtx, p, nameHint, []string{})
@@ -446,10 +504,10 @@ func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*insta
 // inspect 编译 wasm 并读取其 manifest，用于替换前校验，不保留任何实例。
 func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string) (Manifest, error) {
 	p := &Plugin{runtime: r, memoryMB: r.cfg.MemoryMB}
-	if err := p.compile(ctx, wasm); err != nil {
+	if err := p.compileModule(ctx, wasm, nil); err != nil {
 		return Manifest{}, fmt.Errorf("编译插件失败: %w", err)
 	}
-	defer p.engine.Close(ctx)
+	defer p.release(ctx)
 	inst, manifest, err := r.probe(ctx, p, nameHint)
 	if err != nil {
 		return Manifest{}, err
@@ -721,5 +779,5 @@ func (p *Plugin) Close(ctx context.Context) {
 			p.runtime.discard(ctx, inst)
 		}
 	}
-	_ = p.engine.Close(ctx)
+	p.release(ctx)
 }

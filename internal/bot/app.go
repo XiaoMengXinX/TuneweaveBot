@@ -375,6 +375,7 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 			FSDir:                cfg.Plugins.FSDir,
 			MediaDir:             filepath.Join(cacheDir, "plugin-media"),
 			ScratchDir:           filepath.Join(cacheDir, "plugin-scratch"),
+			CompileCacheDir:      filepath.Join(cacheDir, "plugin-compiled"),
 		},
 		Plugins: plugins,
 	}
