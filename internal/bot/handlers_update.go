@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	tgb "github.com/go-telegram/bot"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/selfupdate"
 )
 
 const (
@@ -24,15 +27,46 @@ const (
 	updateApplyTimeout   = 10 * time.Minute
 )
 
-// updateOffer 是一个"立即更新"按钮对应的待更新插件，过期或使用后失效。
+// 每个按钮只对应一种操作，更新插件不会同时替换主程序。
 type updateOffer struct {
 	names   []string
+	bot     *selfupdate.Release
 	expires time.Time
 }
 
-// watchPluginUpdates 按 [bot] update_cron 定时检查插件更新，有更新时通知管理员。
-func (a *App) watchPluginUpdates(ctx context.Context) {
-	if a.cfg.Bot.UpdateCron == "" || a.plugins == nil || len(a.cfg.Bot.Admin) == 0 {
+type updateCheck struct {
+	plugins []plugin.Update
+	bot     *selfupdate.Release
+	checked int
+	err     error
+}
+
+func (c updateCheck) available() bool { return c.bot != nil || len(c.plugins) > 0 }
+
+func (a *App) checkUpdates(ctx context.Context) updateCheck {
+	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	var c updateCheck
+	var botErr error
+	var wg sync.WaitGroup
+	if a.updateClient != nil {
+		c.checked++
+		wg.Go(func() {
+			c.bot, botErr = selfupdate.Check(ctx, a.updateClient, a.build.VersionName)
+		})
+	}
+	plugins, checked, err := a.plugins.CheckUpdates(ctx)
+	wg.Wait()
+	c.plugins, c.err = plugins, err
+	c.checked += checked
+	if botErr != nil {
+		c.err = errors.Join(c.err, fmt.Errorf("TuneweaveBot: %w", botErr))
+	}
+	return c
+}
+
+func (a *App) watchUpdates(ctx context.Context) {
+	if a.cfg.Bot.UpdateCron == "" || len(a.cfg.Bot.Admin) == 0 {
 		return
 	}
 	sched, err := cron.ParseStandard(a.cfg.Bot.UpdateCron)
@@ -40,29 +74,56 @@ func (a *App) watchPluginUpdates(ctx context.Context) {
 		a.log.Errorf("update_cron 不合法: %v", err)
 		return
 	}
-	for {
-		timer := time.NewTimer(time.Until(sched.Next(time.Now())))
+	for ctx.Err() == nil {
+		next := sched.Next(time.Now())
+		if next.IsZero() {
+			a.log.Warnf("update_cron %q 没有可执行的日期，停止检查更新", a.cfg.Bot.UpdateCron)
+			return
+		}
+		timer := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
+			a.notifyUpdates(ctx)
 		}
-		a.notifyPluginUpdates(ctx)
 	}
 }
 
-func (a *App) notifyPluginUpdates(ctx context.Context) {
-	checkCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+// 将已经校验的文件交给本次重载。若退出或其他重载先到，取消本次更新。
+type updateRestart struct{ update *selfupdate.Update }
+
+func (*updateRestart) Error() string { return "restart for bot update" }
+func (*updateRestart) Unwrap() error { return ErrReload }
+
+func (a *App) installBotUpdate(release *selfupdate.Release, adminID int64) error {
+	ctx, cancel := context.WithTimeout(a.workCtx, updateApplyTimeout)
 	defer cancel()
-	updates, _, err := a.plugins.CheckUpdates(checkCtx)
+	u, err := release.Prepare(ctx)
 	if err != nil {
-		a.log.Warnf("检查插件更新失败: %v", err)
+		a.log.Warnf("更新主程序 %s 失败: %v", release.Version, err)
+		return err
 	}
-	if len(updates) == 0 {
+	restart := &updateRestart{update: u}
+	a.reload(restart)
+	if context.Cause(a.pollCtx) != restart {
+		u.Discard()
+		return errors.New("Bot 正在重载，请稍后重试")
+	}
+	a.log.Infof("管理员 %d 确认更新主程序到 %s，文件校验通过", adminID, u.Version)
+	return nil
+}
+
+func (a *App) notifyUpdates(ctx context.Context) {
+	c := a.checkUpdates(ctx)
+	if c.err != nil {
+		a.log.Warnf("检查更新失败: %v", c.err)
+	}
+	if !c.available() {
 		return
 	}
-	text, markup := a.offerUpdates(updates, err)
+	text, markup := a.offerUpdates(c)
 	for _, adminID := range a.cfg.Bot.Admin {
 		if _, err := a.tg.SendMessage(ctx, &tgb.SendMessageParams{
 			ChatID:      adminID,
@@ -70,7 +131,7 @@ func (a *App) notifyPluginUpdates(ctx context.Context) {
 			ParseMode:   models.ParseModeHTML,
 			ReplyMarkup: markup,
 		}); err != nil {
-			a.log.Warnf("向管理员 %d 发送插件更新通知失败: %v", adminID, err)
+			a.log.Warnf("向管理员 %d 发送更新通知失败: %v", adminID, err)
 		}
 	}
 }
@@ -82,57 +143,66 @@ func (a *App) handleCheckUpdate(ctx context.Context, tg *tgb.Bot, update *models
 		a.log.Errorln(err)
 		return
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
-	defer cancel()
-	updates, checked, err := a.plugins.CheckUpdates(checkCtx)
-
+	c := a.checkUpdates(ctx)
 	var text string
 	var markup models.ReplyMarkup
 	switch {
-	case checked == 0:
+	case c.available():
+		text, markup = a.offerUpdates(c)
+	case c.err != nil:
+		text = render.UpdateCheckFailed(c.err.Error())
+	case c.checked == 0:
 		text = render.NoUpdatablePlugins
-	case len(updates) == 0 && err != nil:
-		text = render.UpdateCheckFailed(err.Error())
-	case len(updates) == 0:
-		text = render.NoPluginUpdates
 	default:
-		text, markup = a.offerUpdates(updates, err)
+		text = render.NoUpdates
 	}
 	if err := a.editMessage(ctx, m.Chat.ID, status.ID, text, markup); err != nil {
 		a.log.Errorln(err)
 	}
 }
 
-// offerUpdates 登记一个带时效的更新按钮，返回通知文本与按钮。
-func (a *App) offerUpdates(updates []plugin.Update, checkErr error) (string, models.InlineKeyboardMarkup) {
-	names := make([]string, 0, len(updates))
-	lines := make([]string, 0, len(updates))
-	for _, u := range updates {
-		names = append(names, u.Name)
-		lines = append(lines, render.PluginUpdateLine(u.DisplayName, u.Name,
-			render.PluginVersion(u.Current.Version, u.Current.BuildTime),
-			render.PluginVersion(u.Latest.Version, u.Latest.BuildTime)))
+func (a *App) offerUpdates(c updateCheck) (string, models.InlineKeyboardMarkup) {
+	var lines []string
+	var markup models.InlineKeyboardMarkup
+	addButton := func(label string, offer updateOffer) {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, []models.InlineKeyboardButton{{
+			Text: label, CallbackData: updateCallbackPrefix + a.saveUpdateOffer(offer),
+		}})
 	}
+	if c.bot != nil {
+		lines = append(lines, render.BotUpdateLine(a.build.VersionName, c.bot.Version))
+		addButton(render.UpdateBot, updateOffer{bot: c.bot})
+	}
+	if len(c.plugins) > 0 {
+		names := make([]string, 0, len(c.plugins))
+		for _, u := range c.plugins {
+			names = append(names, u.Name)
+			lines = append(lines, render.PluginUpdateLine(u.DisplayName, u.Name,
+				render.PluginVersion(u.Current.Version, u.Current.BuildTime),
+				render.PluginVersion(u.Latest.Version, u.Latest.BuildTime)))
+		}
+		addButton(render.UpdatePlugins, updateOffer{names: names})
+	}
+	var errText string
+	if c.err != nil {
+		errText = c.err.Error()
+	}
+	return render.UpdatesAvailable(lines, updateOfferValidFor, errText), markup
+}
+
+func (a *App) saveUpdateOffer(offer updateOffer) string {
 	token := newUpdateToken()
 	now := time.Now()
 	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
 	for t, o := range a.updateOffers {
 		if now.After(o.expires) {
 			delete(a.updateOffers, t)
 		}
 	}
-	a.updateOffers[token] = updateOffer{names: names, expires: now.Add(updateOfferTTL)}
-	a.updateMu.Unlock()
-
-	var errText string
-	if checkErr != nil {
-		errText = checkErr.Error()
-	}
-	markup := models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{{{
-		Text:         render.UpdateNow,
-		CallbackData: updateCallbackPrefix + token,
-	}}}}
-	return render.PluginUpdatesAvailable(lines, updateOfferValidFor, errText), markup
+	offer.expires = now.Add(updateOfferTTL)
+	a.updateOffers[token] = offer
+	return token
 }
 
 // takeUpdateOffer 取出并作废 token 对应的更新；不存在或已过期时返回 false。
@@ -159,7 +229,7 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 		}
 	}
 
-	if !a.beginPluginChange() {
+	if !a.beginChange() {
 		a.answerCallback(ctx, query.ID, render.UpdateBusy)
 		return
 	}
@@ -180,6 +250,15 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 		return
 	}
 	a.answerCallback(ctx, query.ID, "")
+	if offer.bot != nil {
+		report(render.UpdatingBot)
+		if err := a.installBotUpdate(offer.bot, query.From.ID); err != nil {
+			report(render.BotUpdateFailed)
+		} else {
+			report(render.BotRestarting(offer.bot.Version))
+		}
+		return
+	}
 	report(render.UpdatingPlugins)
 
 	results := a.applyUpdates(ctx, offer.names)

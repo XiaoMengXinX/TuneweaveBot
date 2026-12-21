@@ -154,7 +154,7 @@ func TestNoSourceTelegram(t *testing.T) {
 
 	// 定时任务面对空插件集合
 	a.checkCredentials(ctx)
-	a.notifyPluginUpdates(ctx)
+	a.notifyUpdates(ctx)
 	if calls := sent.take(); len(calls) != 0 {
 		t.Errorf("定时检查不应发消息: %v", calls)
 	}

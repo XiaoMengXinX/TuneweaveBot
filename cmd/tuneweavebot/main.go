@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	releaseRepo string
 	versionName = "v1.0.0"
 	commitSHA   = ""
 	buildTime   = ""
@@ -24,11 +25,12 @@ var (
 
 func main() {
 	build := bot.BuildInfo{
-		RuntimeVer:  runtime.Version(),
-		VersionName: versionName,
-		CommitSHA:   commitSHA,
-		BuildTime:   buildTime,
-		BuildArch:   fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+		OfficialRelease: releaseRepo == "XiaoMengXinX/TuneweaveBot",
+		RuntimeVer:      runtime.Version(),
+		VersionName:     versionName,
+		CommitSHA:       commitSHA,
+		BuildTime:       buildTime,
+		BuildArch:       fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 	}
 
 	flags := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
@@ -92,17 +94,28 @@ func main() {
 			os.Exit(1)
 		}
 
-		reload, err := bot.Run(ctx, cfg, *cfgPath, log, build, pluginHTTP)
+		result, err := bot.Run(ctx, cfg, *cfgPath, log, build, pluginHTTP)
 		pluginHTTP.CloseIdleConnections()
 		if ctx.Err() != nil {
+			if result.Update != nil {
+				result.Update.Discard()
+			}
 			return
 		}
 		if err != nil {
 			log.Errorln(err)
 			os.Exit(1)
 		}
-		if !reload {
+		if !result.Reload {
 			return
+		}
+		if result.Update != nil {
+			log.Infof("正在切换到 TuneweaveBot %s", result.Update.Version)
+			if err := result.Update.Apply(); err == nil {
+				return
+			} else {
+				log.Errorf("更新主程序失败，继续运行当前版本: %v", err)
+			}
 		}
 		log.Println("/reload：重新加载配置中")
 		closeLog()

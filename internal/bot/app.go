@@ -26,6 +26,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/selfupdate"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/tagging"
 )
@@ -38,11 +39,12 @@ var ErrReload = errors.New("reload requested")
 
 // BuildInfo 编译信息，由 ldflags 注入
 type BuildInfo struct {
-	RuntimeVer  string
-	VersionName string
-	CommitSHA   string
-	BuildTime   string
-	BuildArch   string
+	OfficialRelease bool
+	RuntimeVer      string
+	VersionName     string
+	CommitSHA       string
+	BuildTime       string
+	BuildArch       string
 }
 
 type App struct {
@@ -78,9 +80,10 @@ type App struct {
 	pollCtx       context.Context           // 停止轮询时同时结束交互式登录
 	reload        context.CancelCauseFunc   // 停止接收新消息并触发重载
 	workCtx       context.Context           // handler 使用的 context，重载时不取消，进程退出时取消
+	updateClient  *http.Client              // 官方 Release 使用宿主代理检查和下载主程序
 	updateMu      sync.Mutex                // 保护 updateOffers
-	updateOffers  map[string]updateOffer    // 插件更新按钮 token -> 待应用的更新
-	updating      atomic.Bool               // 同时只进行一次插件变更
+	updateOffers  map[string]updateOffer    // 更新按钮 token -> 待应用的更新
+	updating      atomic.Bool               // 主程序更新与插件变更互斥
 	cooldownMu    sync.Mutex                // 保护 cooldowns
 	cooldowns     map[cooldownKey]time.Time // 冷却截止时间
 	inflight      sync.WaitGroup            // 在途 handler，优雅退出时等待
@@ -92,20 +95,25 @@ type App struct {
 	web           webState
 }
 
-// Run 阻塞运行 bot，返回 true 表示需重载配置
-func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Logger, build BuildInfo, client *http.Client) (reloadRequested bool, err error) {
+// RunResult 在插件、数据库和监听端口释放后交给主进程处理。
+type RunResult struct {
+	Reload bool
+	Update *selfupdate.Update
+}
+
+func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Logger, build BuildInfo, client *http.Client) (RunResult, error) {
 	cacheDir := "./cache"
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return false, err
+		return RunResult{}, err
 	}
 	// 插件目录在首次启动时创建，之后可直接安装插件
 	if err := os.MkdirAll(cfg.Plugins.Dir, 0o755); err != nil {
-		return false, fmt.Errorf("创建插件目录失败: %w", err)
+		return RunResult{}, fmt.Errorf("创建插件目录失败: %w", err)
 	}
 
 	st, err := store.Open(cfg.Database.Path, logging.GormLogger(log, cfg.Log.Level))
 	if err != nil {
-		return false, err
+		return RunResult{}, err
 	}
 	defer st.Close()
 
@@ -119,7 +127,7 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 
 	plugins, err := plugin.Load(runCtx, pluginConfig(cfg, cacheDir), st, log, client)
 	if err != nil {
-		return false, err
+		return RunResult{}, err
 	}
 	defer plugins.Close(context.Background())
 
@@ -150,6 +158,10 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 		reload:       stopPolling,
 		workCtx:      runCtx,
 		updateOffers: map[string]updateOffer{},
+	}
+
+	if build.OfficialRelease {
+		a.updateClient = client
 	}
 
 	opts := []tgb.Option{
@@ -183,14 +195,14 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	}
 	tg, err := tgb.New(cfg.Bot.Token, opts...)
 	if err != nil {
-		return false, err
+		return RunResult{}, err
 	}
 	a.tg = tg
 	a.cacheChat.Store(cfg.Bot.CacheChat)
 
 	me, err := tg.GetMe(runCtx)
 	if err != nil {
-		return false, err
+		return RunResult{}, err
 	}
 	a.me = me
 	a.usernames = botUsernames(runCtx, tg, me)
@@ -198,10 +210,10 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 
 	a.registerHandlers(tg)
 	a.setupCommands(runCtx, tg)
-	stopWebApp := func(time.Duration) {}
+	stopWebApp := func(time.Duration) bool { return true }
 	if cfg.WebApp.Enabled() {
 		if stopWebApp, err = a.startWebApp(runCtx); err != nil {
-			return false, fmt.Errorf("启动面板服务失败: %w", err)
+			return RunResult{}, fmt.Errorf("启动面板服务失败: %w", err)
 		}
 		a.setupWebAppEntry(runCtx)
 	}
@@ -209,20 +221,31 @@ func Run(ctx context.Context, cfg *config.Config, cfgPath string, log *logrus.Lo
 	a.notifyRollbacks(runCtx)
 	var watchers sync.WaitGroup
 	watchers.Go(func() { a.watchCookie(pollCtx) })
-	watchers.Go(func() { a.watchPluginUpdates(pollCtx) })
+	watchers.Go(func() { a.watchUpdates(pollCtx) })
 	tg.Start(pollCtx)
 
-	reload := runCtx.Err() == nil && errors.Is(context.Cause(pollCtx), ErrReload)
+	cause := context.Cause(pollCtx)
+	reload := runCtx.Err() == nil && errors.Is(cause, ErrReload)
 	timeout := exitDrainTimeout
 	if reload {
 		log.Infoln("已停止接收新消息，等待当前任务完成后重载")
 		timeout = reloadDrainTimeout
 	}
 	// 面板请求也会登记在途任务，先停止接收请求再等待。
-	stopWebApp(timeout)
-	a.waitInflight(timeout)
+	deadline := time.Now().Add(timeout)
+	webDrained := stopWebApp(timeout)
+	drained := a.waitInflight(time.Until(deadline))
 	watchers.Wait()
-	return reload, nil
+	result := RunResult{Reload: reload}
+	if restart, ok := cause.(*updateRestart); ok {
+		if reload && webDrained && drained {
+			result.Update = restart.update
+		} else {
+			log.Warnf("退出或等待请求超时，已取消主程序更新 %s", restart.update.Version)
+			restart.update.Discard()
+		}
+	}
+	return result, nil
 }
 
 // 重载、退出前等待在途任务的上限。
@@ -238,7 +261,7 @@ func (a *App) requestReload() {
 }
 
 // waitInflight 最多等待 timeout 让在途 handler 结束。
-func (a *App) waitInflight(timeout time.Duration) {
+func (a *App) waitInflight(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
 		a.inflight.Wait()
@@ -246,8 +269,10 @@ func (a *App) waitInflight(timeout time.Duration) {
 	}()
 	select {
 	case <-done:
+		return true
 	case <-time.After(timeout):
 		a.log.Warnln("等待在途请求超时，强制关闭")
+		return false
 	}
 }
 

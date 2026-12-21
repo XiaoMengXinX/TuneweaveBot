@@ -44,6 +44,7 @@ func (a *App) apiMe(r *http.Request, user webapp.User) (any, error) {
 		"admin":      a.isAdmin(user.ID),
 		"bot":        a.me.Username,
 		"providers":  a.providerDTOs(),
+		"version":    a.build.VersionName,
 		"generation": strconv.FormatUint(a.generation, 10),
 	}, nil
 }

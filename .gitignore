@@ -24,6 +24,9 @@ config.ini
 config.toml
 /TuneweaveBot
 /TuneweaveBot.exe
+/TuneweaveBot.previous
+/TuneweaveBot.exe.previous
+/.tuneweave-update-*
 /src
 /ext
 /cache

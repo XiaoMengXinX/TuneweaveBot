@@ -184,7 +184,7 @@ func (a *App) handleCallbackPlugin(ctx context.Context, tg *tgb.Bot, update *mod
 	}
 }
 
-func (a *App) beginPluginChange() bool {
+func (a *App) beginChange() bool {
 	if !a.updating.CompareAndSwap(false, true) {
 		return false
 	}
@@ -224,7 +224,7 @@ func (a *App) setPluginAuth(name, key string, enabled bool, userID int64) error 
 	if _, ok := a.auth.Get(name); !ok {
 		return badRequest(msgLoginUnsupported)
 	}
-	if !a.beginPluginChange() {
+	if !a.beginChange() {
 		return conflict(msgUpdateBusy)
 	}
 	defer a.updating.Store(false)

@@ -37,7 +37,7 @@ type webState struct {
 
 // startWebApp 监听 [webapp] listen 并在后台提供面板服务，返回的函数停止接收新请求并等待
 // 在途请求结束，最多等待 timeout。baseCtx 在进程退出时取消。
-func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Duration), err error) {
+func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Duration) bool, err error) {
 	ln, err := net.Listen("tcp", a.cfg.WebApp.Listen)
 	if err != nil {
 		return nil, err
@@ -66,13 +66,15 @@ func (a *App) startWebApp(baseCtx context.Context) (stop func(timeout time.Durat
 		}
 	}()
 	a.log.Printf("面板服务已启动: %s -> %s", a.cfg.WebApp.Listen, a.cfg.WebApp.URL)
-	return func(timeout time.Duration) {
+	return func(timeout time.Duration) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		if err := srv.Shutdown(ctx); err != nil {
 			a.log.Warnln("等待面板请求结束超时，强制关闭")
 			_ = srv.Close()
+			return false
 		}
+		return true
 	}, nil
 }
 
@@ -122,6 +124,7 @@ func (a *App) webHandler() http.Handler {
 	admin("GET /api/admin/plugins/{name}/manifest", a.apiPluginManifest)
 	// 检查与应用更新要下载文件，使用各自的时限
 	mux.Handle("POST /api/admin/plugins/check", a.api(true, updateCheckTimeout, a.apiPluginCheck))
+	mux.Handle("POST /api/admin/bot/update", a.api(true, updateApplyTimeout, a.apiBotUpdate))
 	mux.Handle("POST /api/admin/plugins/update", a.api(true, updateApplyTimeout, a.apiPluginUpdate))
 	mux.Handle("POST /api/admin/plugins/install", a.api(true, updateApplyTimeout, a.apiPluginInstall))
 	admin("POST /api/admin/plugins/default", a.apiPluginSetDefault)

@@ -52,7 +52,9 @@ var (
 	msgNoCache          = webText{render.NoCache, "Song is not cached"}
 	msgPluginNotFound   = webText{"插件不存在", "Plugin not found"}
 	msgNoPluginSelected = webText{"未指定插件", "No plugin selected"}
-	msgUpdateBusy       = webText{render.UpdateBusy, "A plugin change is in progress"}
+	msgUpdateBusy       = webText{render.UpdateBusy, "Another update or plugin change is in progress"}
+	msgUpdateExpired    = webText{"更新已失效，请重新检查更新", "This update has expired. Check for updates again."}
+	msgBotUpdateFailed  = webText{render.BotUpdateFailed, "Could not update the bot. Check the logs and check for updates again."}
 	msgCacheChatFailed  = webText{render.CacheChatUnreachable, "Cannot send messages to that chat; make sure the bot has joined it"}
 	msgCacheChatPersist = webText{"配置文件写入失败，本次设置已生效，重启后将失效", "Saved for now, but the config file could not be written; the setting will be lost on restart"}
 	msgBadDate          = webText{"日期格式错误", "Invalid date"}

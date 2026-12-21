@@ -80,12 +80,15 @@ const (
 	LoginSessionOver = "登录会话已结束，可发送 /login"
 	LoginNoSession   = "当前没有进行中的登录会话，可发送 /login"
 
-	CheckingUpdates    = "正在检查插件更新..."
-	NoPluginUpdates    = "插件均已是最新版本"
+	CheckingUpdates    = "正在检查更新..."
+	NoUpdates          = "已是最新版本"
 	NoUpdatablePlugins = "没有可检查更新的插件"
-	UpdateNow          = "立即更新"
+	UpdateBot          = "更新主程序并重启"
+	UpdatePlugins      = "更新插件并重载"
+	UpdatingBot        = "正在下载并校验主程序..."
+	BotUpdateFailed    = "主程序更新失败，请查看日志并重新检查更新"
 	UpdateExpired      = "更新按钮已失效，请重新 /checkupdate"
-	UpdateBusy         = "正在变更插件，请稍后再试"
+	UpdateBusy         = "正在更新或变更插件，请稍后再试"
 	UpdatingPlugins    = "正在下载并校验插件..."
 
 	InputChatID          = "缓存群 ID 须为数字，也可以在目标群内直接发送 /setcachechat"
@@ -162,17 +165,24 @@ func PluginUpdateLine(displayName, name, from, to string) string {
 	return fmt.Sprintf("• %s (%s): %s → %s", Escape(displayName), Escape(name), Escape(from), Escape(to))
 }
 
-// PluginUpdatesAvailable 列出可用更新；checkErr 非空时附上检查失败的插件。
-func PluginUpdatesAvailable(lines []string, validFor, checkErr string) string {
-	text := "发现插件更新：\n" + strings.Join(lines, "\n")
+func BotUpdateLine(from, to string) string {
+	return fmt.Sprintf("• TuneweaveBot 主程序: %s → %s", Escape(from), Escape(to))
+}
+
+func BotRestarting(version string) string {
+	return "主程序 " + Escape(version) + " 校验通过，将在当前任务完成后重启"
+}
+
+func UpdatesAvailable(lines []string, validFor, checkErr string) string {
+	text := "发现更新：\n" + strings.Join(lines, "\n")
 	if checkErr != "" {
-		text += "\n\n部分插件检查失败：\n<code>" + Escape(checkErr) + "</code>"
+		text += "\n\n部分更新检查失败：\n<code>" + Escape(checkErr) + "</code>"
 	}
 	return text + "\n\n按钮 " + validFor + " 内有效"
 }
 
 func UpdateCheckFailed(err string) string {
-	return "检查插件更新失败：\n<code>" + Escape(err) + "</code>"
+	return "检查更新失败：\n<code>" + Escape(err) + "</code>"
 }
 
 // PluginUpdateResult 汇总更新结果；有插件更新成功时提示将重载。

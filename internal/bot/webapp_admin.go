@@ -337,7 +337,11 @@ func (a *App) apiPlugins(r *http.Request, user webapp.User) (any, error) {
 			Version: render.PluginVersion(rb.Version, rb.BuildTime), Error: rb.Err.Error(),
 		})
 	}
-	return map[string]any{"plugins": plugins, "rollbacks": rollbacks, "default": a.cfg.Plugins.Default}, nil
+	out := map[string]any{"plugins": plugins, "rollbacks": rollbacks, "default": a.cfg.Plugins.Default}
+	if a.updateClient != nil {
+		out["bot_version"] = a.build.VersionName
+	}
+	return out, nil
 }
 
 // apiPluginSetDefault 保存 [plugins] default，空字符串表示自动选择。
@@ -385,16 +389,43 @@ func newUpdateDTO(u plugin.Update) updateDTO {
 }
 
 func (a *App) apiPluginCheck(r *http.Request, user webapp.User) (any, error) {
-	updates, checked, err := a.plugins.CheckUpdates(r.Context())
-	out := make([]updateDTO, 0, len(updates))
-	for _, u := range updates {
-		out = append(out, newUpdateDTO(u))
+	c := a.checkUpdates(r.Context())
+	updates := make([]updateDTO, 0, len(c.plugins))
+	for _, u := range c.plugins {
+		updates = append(updates, newUpdateDTO(u))
 	}
-	var errText string
-	if err != nil {
-		errText = err.Error()
+	out := map[string]any{"updates": updates, "checked": c.checked, "error": ""}
+	if c.err != nil {
+		out["error"] = c.err.Error()
 	}
-	return map[string]any{"updates": out, "checked": checked, "error": errText}, nil
+	if c.bot != nil {
+		out["bot"] = map[string]string{
+			"from": a.build.VersionName, "to": c.bot.Version,
+			"token": a.saveUpdateOffer(updateOffer{bot: c.bot}),
+		}
+	}
+	return out, nil
+}
+
+func (a *App) apiBotUpdate(r *http.Request, user webapp.User) (any, error) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	if !a.beginChange() {
+		return nil, conflict(msgUpdateBusy)
+	}
+	defer a.updating.Store(false)
+	offer, ok := a.takeUpdateOffer(req.Token)
+	if !ok || offer.bot == nil {
+		return nil, conflict(msgUpdateExpired)
+	}
+	if err := a.installBotUpdate(offer.bot, user.ID); err != nil {
+		return nil, &apiError{http.StatusUnprocessableEntity, msgBotUpdateFailed}
+	}
+	return map[string]string{"version": offer.bot.Version}, nil
 }
 
 // apiPluginUpdate 更新指定插件，有插件更新成功时触发重载。
@@ -408,7 +439,7 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 	if len(req.Names) == 0 {
 		return nil, badRequest(msgNoPluginSelected)
 	}
-	if !a.beginPluginChange() {
+	if !a.beginChange() {
 		return nil, conflict(msgUpdateBusy)
 	}
 	defer a.updating.Store(false)
@@ -435,7 +466,7 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 // pluginChange 串行执行一次插件变更（与更新互斥），成功后重载使其生效。
 // 变更失败的原因直接展示给管理员。
 func (a *App) pluginChange(change func() error) error {
-	if !a.beginPluginChange() {
+	if !a.beginChange() {
 		return conflict(msgUpdateBusy)
 	}
 	defer a.updating.Store(false)
