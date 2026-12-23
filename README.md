@@ -116,7 +116,7 @@ curl -fL -o plugins/qqmusic.wasm.gz \
 ```sh
 cd worker && npm ci
 npx wrangler vpc service create tuneweave-bot \
-  --type http --tunnel-id "你的Tunnel ID" --hostname localhost --http-port 8080
+  --type http --tunnel-id "你的Tunnel ID" --ipv4 127.0.0.1 --http-port 8080
 cp wrangler.example.jsonc wrangler.jsonc
 ```
 
