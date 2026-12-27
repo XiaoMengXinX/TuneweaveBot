@@ -54,6 +54,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 			fmt.Fprintf(&b, "auth_notify = %t # 未登录时提醒管理员，省略此项沿用插件默认值\n", (PluginSettings{AuthNotify: s.AuthNotify}).AuthNotifyEnabled())
 		}
 		b.WriteString("proxy = \"\" # 该插件接口请求单独使用的代理（http/https/socks5/socks5h），留空沿用 [plugins] proxy\n")
+		b.WriteString("github_token = \"\" # 私有 GitHub Release 更新用的只读 Token，留空使用插件声明的公开地址\n")
 		for _, f := range s.Fields {
 			writeField(&b, f)
 		}

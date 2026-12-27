@@ -22,10 +22,17 @@ import (
 )
 
 func TestInstallURLPrivacy(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "/%zz?sig=private")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
 	defer srv.Close()
 	m := &Manager{runtime: &Runtime{httpClient: srv.Client()}}
-	for _, endpoint := range []string{srv.URL + "/plugin?token=private", "://invalid?token=private"} {
+	for _, endpoint := range []string{srv.URL + "/redirect", srv.URL + "/plugin?token=private", "://invalid?token=private"} {
 		if _, err := m.Install(t.Context(), endpoint); err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatal("expected a download error without query parameters")
 		}

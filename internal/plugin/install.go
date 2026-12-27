@@ -13,7 +13,7 @@ import (
 
 // Install 从 url 下载插件并写入插件目录，返回它的 manifest 名。
 func (m *Manager) Install(ctx context.Context, url string) (string, error) {
-	raw, err := m.fetch(ctx, url, maxPluginWasmBytes)
+	raw, err := m.fetch(ctx, updateFile{url: url}, maxPluginWasmBytes)
 	if err != nil {
 		return "", err
 	}

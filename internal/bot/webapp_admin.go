@@ -636,6 +636,9 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 		if host.MemoryMB > 0 {
 			section.Items = append(section.Items, newConfigItem("memory_mb", host.MemoryMB, false))
 		}
+		if host.GitHubToken != "" {
+			section.Items = append(section.Items, newConfigItem("github_token", host.GitHubToken, true))
+		}
 		if host.Proxy != nil {
 			section.Items = append(section.Items, newConfigItem("proxy", maskProxyUser(host.Proxy), false))
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
@@ -136,4 +137,32 @@ func TestPluginManagement(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkConfig("[plugins.other]\nauth_notify = false\nenabled = false\n\n[plugins.example]\nenabled = false\n", true)
+}
+
+func TestPluginUpdateTokenPrivacy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(`[bot]
+token = "123456:ABC"
+[plugins.kuwo]
+github_token = "private-token"
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := pluginConfig(cfg, "").Plugins["kuwo"]
+	if settings.GitHubToken != "private-token" || strings.Contains(string(settings.Config), "private-token") {
+		t.Fatal("update token was not isolated from plugin config")
+	}
+	a := &App{cfg: cfg, plugins: &plugin.Manager{}}
+	page, err := a.apiConfig(nil, webapp.User{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(page)
+	if err != nil || strings.Contains(string(data), "private-token") || !strings.Contains(string(data), `"github_token"`) {
+		t.Fatal("admin config should only report whether the token is set")
+	}
 }

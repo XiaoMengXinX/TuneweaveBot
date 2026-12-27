@@ -475,6 +475,7 @@ auth_check = false
 auth_notify = true
 level = "lossless"
 instances = 2
+github_token = "test-token"
 proxy = "socks5://127.0.0.1:1080"
 
 [plugins.qq]
@@ -485,13 +486,13 @@ enabled = false
 	}
 	p := cfg.Plugins
 	netease := p.Settings["netease"]
-	if netease.Disabled || !netease.SkipAuthCheck || netease.AuthNotify == nil || !*netease.AuthNotify || netease.Instances != 2 || netease.Proxy == nil || netease.Proxy.String() != "socks5://127.0.0.1:1080" {
+	if netease.GitHubToken != "test-token" || netease.Disabled || !netease.SkipAuthCheck || netease.AuthNotify == nil || !*netease.AuthNotify || netease.Instances != 2 || netease.Proxy == nil || netease.Proxy.String() != "socks5://127.0.0.1:1080" {
 		t.Errorf("netease settings = %+v", netease)
 	}
 	if !p.Settings["qq"].Disabled {
 		t.Error("qq 应被停用")
 	}
-	for _, key := range []string{"enabled", "auth_check", "auth_notify", "instances", "proxy"} {
+	for _, key := range []string{"enabled", "auth_check", "auth_notify", "instances", "proxy", "github_token"} {
 		if _, ok := p.Config["netease"][key]; ok {
 			t.Errorf("%s 是宿主键，不应传给插件", key)
 		}
@@ -553,12 +554,22 @@ auth_check = false
 	}
 }
 
+func TestPluginTokenValidation(t *testing.T) {
+	for _, value := range []string{"token secret", "token\nsecret", "token\x7fsecret"} {
+		data := validTOML + fmt.Sprintf("\n[plugins.demo]\ngithub_token = %q\n", value)
+		_, err := Load(writeTemp(t, data))
+		if err == nil || !strings.Contains(err.Error(), "github_token") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("token validation error = %v", err)
+		}
+	}
+}
+
 func TestPluginSettingsInvalid(t *testing.T) {
 	for _, line := range []string{
 		"instances = 0", "instances = -1", `instances = "2"`,
 		"memory_mb = 0", "memory_mb = 4097", `memory_mb = "64"`,
 		`enabled = "yes"`, `auth_check = 1`, `auth_notify = "false"`,
-		"proxy = 1", `proxy = "ftp://127.0.0.1:21"`,
+		"github_token = 1", "proxy = 1", `proxy = "ftp://127.0.0.1:21"`,
 	} {
 		if _, err := Load(writeTemp(t, validTOML+"\n[plugins.demo]\n"+line+"\n")); err == nil {
 			t.Errorf("%s 应被拒绝", line)

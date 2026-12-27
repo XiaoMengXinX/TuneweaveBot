@@ -104,6 +104,15 @@ curl -fL -o plugins/qqmusic.wasm.gz \
 
 默认每天04:00检查主程序和插件更新，发现新版会私聊通知管理员。主程序和插件分别确认后才会安装。在 `[bot]` 下设置 `update_cron = ""` 可关闭定时检查。Docker用户通过镜像更新主程序。
 
+从私有GitHub仓库更新插件时，在对应的 `[plugins.<文件名去掉.wasm或.wasm.gz>]` 段中填写 `github_token`。例如，文件名为 `demo.wasm.gz` 时使用以下配置。
+
+```toml
+[plugins.demo]
+github_token = ""
+```
+
+填写仅对该仓库授予 `Contents: Read-only` 的fine-grained PAT，保存后发送 `/reload`。请限制配置文件的读取权限。Token只供宿主调用GitHub API，留空时直接访问插件声明的更新地址。启用鉴权时，插件的两个更新地址都须指向同一仓库的 `https://github.com/<owner>/<repo>/releases/latest/download/<附件名>`。
+
 升级时，Bot会自动把 `[plugins]` 下的 `update_cron` 移到 `[bot]`。通过环境变量设置检查时间的用户请改用 `TUNEWEAVE_BOT_UPDATE_CRON`。
 
 <details>

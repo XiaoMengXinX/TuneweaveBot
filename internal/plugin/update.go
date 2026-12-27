@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
 )
 
 const (
@@ -60,7 +62,7 @@ func (m *Manager) CheckUpdates(ctx context.Context) (updates []Update, checked i
 			continue
 		}
 		checked++
-		latest, err := m.fetchVersion(ctx, p.manifest.VersionURL)
+		latest, _, err := m.latest(ctx, name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
@@ -79,7 +81,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, name string) (Update, error) 
 	if !ok || p.manifest.UpdateURL == "" {
 		return Update{}, fmt.Errorf("插件 %s 没有声明更新地址", name)
 	}
-	latest, err := m.fetchVersion(ctx, p.manifest.VersionURL)
+	latest, wasmFile, err := m.latest(ctx, name)
 	if err != nil {
 		return Update{}, err
 	}
@@ -87,7 +89,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, name string) (Update, error) 
 	if !isNewer(latest, current) {
 		return Update{}, ErrUpToDate
 	}
-	raw, err := m.fetch(ctx, p.manifest.UpdateURL, maxPluginWasmBytes)
+	raw, err := m.fetch(ctx, wasmFile, maxPluginWasmBytes)
 	if err != nil {
 		return Update{}, err
 	}
@@ -120,19 +122,37 @@ func (m *Manager) ApplyUpdate(ctx context.Context, name string) (Update, error) 
 	return Update{Name: name, DisplayName: p.manifest.DisplayName, Current: current, Latest: latest}, nil
 }
 
-func (m *Manager) fetchVersion(ctx context.Context, url string) (VersionInfo, error) {
-	body, err := m.fetch(ctx, url, maxVersionInfoBytes)
+type updateFile struct {
+	url    string
+	token  string
+	accept string
+}
+
+// 每次安装重新检查版本，并从同一份 Release 元数据中选取两个附件。
+func (m *Manager) latest(ctx context.Context, name string) (VersionInfo, updateFile, error) {
+	manifest := m.plugins[name].manifest
+	version := updateFile{url: manifest.VersionURL}
+	wasm := updateFile{url: manifest.UpdateURL}
+	section, _ := m.ConfigSection(name)
+	if token := m.settings[section].GitHubToken; token != "" {
+		var err error
+		version, wasm, err = m.githubRelease(ctx, manifest, token)
+		if err != nil {
+			return VersionInfo{}, updateFile{}, err
+		}
+	}
+	body, err := m.fetch(ctx, version, maxVersionInfoBytes)
 	if err != nil {
-		return VersionInfo{}, err
+		return VersionInfo{}, updateFile{}, err
 	}
 	var v VersionInfo
 	if err := json.Unmarshal(body, &v); err != nil {
-		return VersionInfo{}, fmt.Errorf("解析 version.json 失败: %w", err)
+		return VersionInfo{}, updateFile{}, fmt.Errorf("解析 version.json 失败: %w", err)
 	}
 	if v.Version == "" {
-		return VersionInfo{}, errors.New("version.json 缺少 version")
+		return VersionInfo{}, updateFile{}, errors.New("version.json 缺少 version")
 	}
-	return v, nil
+	return v, wasm, nil
 }
 
 // updateClient 复用插件 HTTP 客户端的代理与私网拦截，但会跟随重定向：
@@ -143,17 +163,30 @@ func (m *Manager) updateClient() *http.Client {
 	return &c
 }
 
-func (m *Manager) fetch(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+func (m *Manager) fetch(ctx context.Context, file updateFile, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.url, nil)
 	if err != nil {
 		return nil, errors.New("插件下载地址无效")
 	}
-	resp, err := m.updateClient().Do(req)
-	if err != nil {
-		if ue, ok := errors.AsType[*url.Error](err); ok {
-			err = ue.Err
+	client := m.updateClient()
+	if file.token != "" {
+		if req.URL.Scheme != "https" || req.URL.Host != "api.github.com" || req.URL.User != nil {
+			return nil, errors.New("GitHub 更新地址无效")
 		}
-		return nil, err
+		req.Header.Set("Authorization", "Bearer "+file.token)
+		req.Header.Set("Accept", file.accept)
+		client.CheckRedirect = githubRedirect
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// 有响应时错误来自 CheckRedirect，保留宿主给出的拒绝原因。
+		if ue, ok := errors.AsType[*url.Error](err); resp != nil && ok {
+			return nil, ue.Err
+		}
+		return nil, &fetch.RequestError{Host: req.URL.Host, Err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

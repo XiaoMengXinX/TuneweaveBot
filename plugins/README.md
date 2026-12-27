@@ -290,7 +290,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 字段：`key`（`^[a-z0-9][a-z0-9_]*$`）、`type`（`string`/`int`/`bool`）、
 `default`（可选，类型须与 `type` 一致）、`comment`（可选注释）、`secret`
-（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy` 由宿主
+（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy`、`github_token` 由宿主
 解释，不能用作配置项的 `key`。宿主不校验配置项的业务语义，那是插件在 `Init` 里的事
 （例如音质枚举、降级逻辑）。插件用 `c.Config(&cfg)` 读取自己的配置段。
 
@@ -365,7 +365,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | 方法 | 说明 |
 | --- | --- |
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
-| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`memory_mb`/`proxy`） |
+| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`memory_mb`/`proxy`/`github_token`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
 | `c.KVCompareAndSwapMany(changes)` | `c.CanBatchKV`为真时，原子比较并更新本插件的多个键。任一旧值不匹配则返回false并保留全部原值。`KVChange`的Old和Value用nil表示键不存在，空字节串表示键存在且值为空。 |
 | `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |

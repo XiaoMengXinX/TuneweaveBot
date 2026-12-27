@@ -118,6 +118,7 @@ type PluginSettings struct {
 	AuthNotify    *bool    // auth_notify，未配置时沿用插件声明
 	Instances     int      // 覆盖 [plugins] instances，0 表示未设置
 	MemoryMB      int      // 覆盖 [plugins] memory_mb，0 表示未设置
+	GitHubToken   string   // 仅供宿主检查和下载 GitHub Release 更新
 	Proxy         *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
 }
 
@@ -341,6 +342,19 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 				return nil, fmt.Errorf("配置项 [plugins.%s] memory_mb 必须在 1 到 %d 之间", name, maxMemoryMB)
 			}
 			settings.MemoryMB = int(n)
+		}
+		if raw, ok := section["github_token"]; ok {
+			token, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("配置项 [plugins.%s] github_token 必须为字符串", name)
+			}
+			token = strings.TrimSpace(token)
+			for _, c := range token {
+				if c < '!' || c > '~' {
+					return nil, fmt.Errorf("配置项 [plugins.%s] github_token 只能包含可见 ASCII 字符，不能包含空白", name)
+				}
+			}
+			settings.GitHubToken = token
 		}
 		if raw, ok := section["proxy"]; ok {
 			proxy, ok := raw.(string)

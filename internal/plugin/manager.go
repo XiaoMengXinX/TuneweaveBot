@@ -34,11 +34,12 @@ type Config struct {
 
 // Settings 是一个插件的加载设置。
 type Settings struct {
-	Disabled  bool
-	Instances int             // 常驻实例数，0 表示使用 Runtime.Instances
-	MemoryMB  int             // 单个实例的内存上限，0 表示使用 Runtime.MemoryMB
-	Proxy     *url.URL        // 只用于该插件 http.request 的代理，nil 表示沿用宿主代理
-	Config    json.RawMessage // 传给插件的配置
+	Disabled    bool
+	Instances   int             // 常驻实例数，0 表示使用 Runtime.Instances
+	MemoryMB    int             // 单个实例的内存上限，0 表示使用 Runtime.MemoryMB
+	Proxy       *url.URL        // 只用于该插件 http.request 的代理，nil 表示沿用宿主代理
+	GitHubToken string          // 仅用于 GitHub Release 更新
+	Config      json.RawMessage // 传给插件的配置
 }
 
 // File 是插件目录中的一个插件文件。
