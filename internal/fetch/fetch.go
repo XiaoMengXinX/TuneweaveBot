@@ -16,7 +16,6 @@ import (
 var (
 	ErrTooLarge   = errors.New("下载文件过大")
 	ErrRefreshURL = errors.New("音频直链返回 HTTP 403，需要重新解析")
-	errForbidden  = errors.New("unexpected HTTP status: 403 Forbidden")
 )
 
 // Policy 是 provider 提供的下载策略，零值表示使用下载器默认行为。
@@ -28,12 +27,13 @@ type Policy struct {
 
 // Request 是一次歌曲下载请求。
 type Request struct {
-	URL      string
-	FileName string // 相对于 savePath 的本地路径
-	MaxBytes int64  // 0 表示不限制
-	Headers  map[string]string
-	Policy   Policy
-	Refresh  *URLRefresh
+	URL         string
+	FileName    string // 相对于 savePath 的本地路径
+	MaxBytes    int64  // 0 表示不限制
+	Headers     map[string]string
+	Policy      Policy
+	Refresh     *URLRefresh
+	OnHTTPError func(host string, status int, ranged bool)
 }
 
 // URLRefresh 允许同一首歌在直链返回 403 且还有重试次数时重新解析一次。
@@ -113,7 +113,7 @@ func (dl *Downloader) DownloadMusic(ctx context.Context, req Request, progress f
 func (req Request) httpRequest(ctx context.Context) (*http.Request, error) {
 	get, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("下载地址无效")
 	}
 	for old, replacement := range req.Policy.HostReplace {
 		get.URL.Host = strings.ReplaceAll(get.URL.Host, old, replacement)
@@ -167,17 +167,18 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 	task := downloadTask{
 		client: http.Client{Transport: dl.transport(), CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
+				return errTooManyRedirects
 			}
 			if req.Policy.ForceHTTPS && next.URL.Scheme != "https" {
-				return errors.New("下载地址已重定向到非 HTTPS 站点")
+				return errInsecureRedirect
 			}
 			return ValidateURL(next.Context(), next.URL.String(), dl.allowPrivate)
 		}},
-		get:        get,
-		file:       file,
-		forceMulti: req.Policy.ForceMultiThread,
-		maxBytes:   req.MaxBytes,
+		get:         get,
+		file:        file,
+		forceMulti:  req.Policy.ForceMultiThread,
+		onHTTPError: req.OnHTTPError,
+		maxBytes:    req.MaxBytes,
 	}
 	attempt := 1
 	if req.Refresh != nil {
@@ -188,7 +189,7 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 		if err == nil || err == ErrTooLarge || ctx.Err() != nil || attempt > retries {
 			break
 		}
-		if err == errForbidden && req.Refresh != nil {
+		if req.Refresh != nil && hasStatus(err, http.StatusForbidden) {
 			if req.Refresh.used == 0 {
 				req.Refresh.used = attempt
 				err = ErrRefreshURL

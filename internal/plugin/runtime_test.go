@@ -1,15 +1,19 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"testing"
 
 	"github.com/sirupsen/logrus"
-	"testing"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
 )
 
 func TestHostAllowed(t *testing.T) {
@@ -56,7 +60,12 @@ func TestHTTPRequestErrorOmitsURL(t *testing.T) {
 		httpClient:   pluginHTTPClient(nil, true),
 		log:          logrus.New(),
 	}
-	_, err := s.httpRequest(context.Background(), hostHTTPRequest{Method: "GET", URL: "http://127.0.0.1:1/path"}, nil)
+	var logs bytes.Buffer
+	s.log.SetOutput(&logs)
+	_, err := s.httpRequest(context.Background(), hostHTTPRequest{Method: "GET", URL: "http://127.0.0.1:1/path?secret=1"}, nil)
+	if !strings.Contains(logs.String(), "demo HTTP GET 127.0.0.1:1") || strings.Contains(logs.String(), "/path") || strings.Contains(logs.String(), "secret") {
+		t.Errorf("request log: %s", &logs)
+	}
 	if err == nil {
 		t.Fatal("连接被拒绝时应报错")
 	}
@@ -113,12 +122,14 @@ func TestHTTPResponseStream(t *testing.T) {
 	}
 
 	s = newState(8)
+	var logs bytes.Buffer
+	s.log.SetOutput(&logs)
 	id = request(s)
 	var err error
 	for err == nil {
 		_, err = s.readStream(id, buf)
 	}
-	if !strings.Contains(err.Error(), "exceeds 8 bytes") {
+	if !strings.Contains(err.Error(), "exceeds 8 bytes") || !strings.Contains(logs.String(), "exceeds 8 bytes") {
 		t.Errorf("err = %v", err)
 	}
 
@@ -180,5 +191,80 @@ func TestPluginHTTPClientLocalProxy(t *testing.T) {
 	if resp, err := client.Get(proxy.URL); err == nil {
 		resp.Body.Close()
 		t.Error("直连内网地址应被拒绝")
+	}
+}
+
+func TestHTTPTruncatedBodyLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "9")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "abc")
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	s := &instanceState{plugin: "demo", allowedHosts: []string{"127.0.0.1"}, httpClient: srv.Client(), maxHTTPBytes: 10, log: logrus.New()}
+	s.log.SetOutput(&logs)
+	resp, err := s.httpRequest(t.Context(), hostHTTPRequest{URL: srv.URL + "/private?sig=secret"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 10)
+	n, err := s.readStream(resp.Stream, buf)
+	if n != 3 || err != nil {
+		t.Fatalf("first read = %d, %v", n, err)
+	}
+	_, err = s.readStream(resp.Stream, buf)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("tail error = %v", err)
+	}
+	for _, part := range []string{"demo HTTP GET 127.0.0.1", "206", "已读 3 字节", "Content-Length=9", "unexpected EOF"} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("missing %q in %s", part, &logs)
+		}
+	}
+	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "secret") || strings.Count(logs.String(), "unexpected EOF") != 1 {
+		t.Errorf("unexpected log: %s", &logs)
+	}
+}
+
+func TestHTTPFailureLogPrivacy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/private/success" {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	dir := t.TempDir()
+	s := &instanceState{
+		plugin: "demo", allowedHosts: []string{"127.0.0.1"}, httpClient: srv.Client(), log: logrus.New(),
+		mediaCapable: true, mediaProbeHosts: []string{"127.0.0.1"}, scratchDir: dir, downloader: fetch.New(dir, 0, 0, true),
+	}
+	defer s.endCall()
+	s.log.SetOutput(&logs)
+	raw := srv.URL + "/private?sig=secret"
+	if _, err := s.httpRequest(t.Context(), hostHTTPRequest{URL: raw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.mediaDownload(t.Context(), mediaDownloadRequest{URL: raw}); err == nil {
+		t.Fatal("expected media download error")
+	}
+	s.log.SetLevel(logrus.DebugLevel)
+	if _, err := s.mediaDownload(t.Context(), mediaDownloadRequest{URL: srv.URL + "/private/success?sig=secret"}); err != nil {
+		t.Fatal(err)
+	}
+	s.downloader = fetch.New(dir, 0, 0, false)
+	if _, err := s.dispatch(t.Context(), "media.probe", []byte(`{"url":"https://127.0.0.1/private?sig=secret"}`), nil); err == nil {
+		t.Fatal("expected media probe rejection")
+	}
+	for _, part := range []string{"demo HTTP GET 127.0.0.1", "-> 403", "demo media.download GET 127.0.0.1", "返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("missing %q in %s", part, &logs)
+		}
+	}
+	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "secret") {
+		t.Errorf("leaked URL: %s", &logs)
 	}
 }

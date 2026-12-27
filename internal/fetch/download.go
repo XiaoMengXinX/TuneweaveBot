@@ -28,6 +28,7 @@ type downloadTask struct {
 	get           *http.Request
 	file          *os.File
 	forceMulti    bool
+	onHTTPError   func(host string, status int, ranged bool)
 	boundedRanges bool
 	rangeRejected bool
 	info          fileInfo
@@ -166,12 +167,19 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 	if t.maxBytes > 0 && info.size > t.maxBytes {
 		return ErrTooLarge
 	}
-	err := t.transfer(ctx, info, attempt, progress)
-	if err == errRangeIgnored || (info.multi && err == errForbidden) {
+	transfer := func(info fileInfo) error {
+		err := t.transfer(ctx, info, attempt, progress)
+		if status, ok := errors.AsType[statusError](err); ok && t.onHTTPError != nil {
+			t.onHTTPError(status.host, status.code, info.multi)
+		}
+		return err
+	}
+	err := transfer(info)
+	if err == errRangeIgnored || (info.multi && hasStatus(err, http.StatusForbidden)) {
 		// 有些 CDN 允许读取文件头，却拒绝后续分片。等分片全部退出再从头下载。
 		t.rangeRejected = true
 		info.multi = false
-		err = t.transfer(ctx, info, attempt, progress)
+		err = transfer(info)
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		t.boundedRanges = true
@@ -278,17 +286,14 @@ func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return err
+		return &RequestError{Host: req.URL.Host, Err: err}
 	}
 	defer resp.Body.Close()
 	if end != 0 && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
 		return errRangeIgnored
 	}
-	if resp.StatusCode == http.StatusForbidden {
-		return errForbidden
-	}
 	if resp.StatusCode != want {
-		return fmt.Errorf("unexpected HTTP status: %s", resp.Status)
+		return statusError{code: resp.StatusCode, host: resp.Request.URL.Host}
 	}
 	if end != 0 {
 		if value := resp.Header.Get("Content-Range"); value != fmt.Sprintf("bytes %d-%d/%d", start, end-1, t.info.size) {

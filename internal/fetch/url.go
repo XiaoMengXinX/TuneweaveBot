@@ -29,7 +29,7 @@ func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if isPrivateAddr(ip.Unmap()) {
-			return fmt.Errorf("拒绝下载私网地址 %s", host)
+			return fmt.Errorf("%w %s", errPrivateAddress, host)
 		}
 		return nil
 	}
@@ -39,7 +39,7 @@ func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 	}
 	for _, ip := range ips {
 		if isPrivateAddr(ip.Unmap()) {
-			return fmt.Errorf("拒绝下载私网地址 %s (%s)", host, ip)
+			return fmt.Errorf("%w %s (%s)", errPrivateAddress, host, ip)
 		}
 	}
 	return nil
@@ -63,7 +63,7 @@ func NetworkDialer(allowPrivate bool) func(context.Context, string, string) (net
 				return err
 			}
 			if isPrivateAddr(addr.Addr().Unmap()) {
-				return fmt.Errorf("private network access denied: %s", addr.Addr())
+				return fmt.Errorf("%w %s", errPrivateAddress, addr.Addr())
 			}
 			return nil
 		}

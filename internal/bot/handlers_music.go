@@ -544,6 +544,13 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 			MaxBytes: limit,
 			Policy:   track.Download,
 			Refresh:  &attempt.refresh,
+			OnHTTPError: func(host string, status int, ranged bool) {
+				mode := "整文件"
+				if ranged {
+					mode = "分片"
+				}
+				a.log.Warnf("%s 音频%s GET %s 返回 HTTP %d", ref.Key(), mode, host, status)
+			},
 		}, onProgress); err != nil {
 			if data := track.Extra["retry_resolve_data"]; err == fetch.ErrRefreshURL && data != "" {
 				attempt.ref.ResolveData = data

@@ -47,7 +47,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	}
 	u, err := url.Parse(in.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		return nil, errors.New("invalid media url")
 	}
 	if !hostAllowed(u.Hostname(), s.allowedHosts) {
 		return nil, fmt.Errorf("host %q not allowed for plugin %s", u.Hostname(), s.plugin)
@@ -80,6 +80,9 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 		MaxBytes: maxMediaBytes,
 		Headers:  in.Headers,
 		Policy:   fetch.Policy{ForceMultiThread: true},
+		OnHTTPError: func(host string, status int, ranged bool) {
+			s.log.Warnf("%s media.download GET %s 返回 HTTP %d，分片=%t", s.plugin, host, status, ranged)
+		},
 	}
 	if err := s.downloader.DownloadMusic(ctx, req, onProgress); err != nil {
 		if errors.Is(err, fetch.ErrTooLarge) {
@@ -92,7 +95,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if err != nil {
 		return nil, err
 	}
-	s.logDebug("下载 %s 完成，%d 字节，耗时 %s", logURL(u), info.Size(), time.Since(start).Round(time.Millisecond))
+	s.logDebug("%s media.download GET %s 完成，%d 字节，耗时 %s", s.plugin, u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
 	return &mediaDownloadResponse{
 		Path: ScratchMount + "/" + fileName,
 		Size: info.Size(),

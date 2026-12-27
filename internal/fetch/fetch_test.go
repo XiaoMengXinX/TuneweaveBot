@@ -556,7 +556,17 @@ func TestDownloadRangeResponse(t *testing.T) {
 			defer srv.Close()
 			dir := t.TempDir()
 			req := Request{FileName: "song", URL: srv.URL, Policy: Policy{ForceMultiThread: true}}
+			var reports int
+			req.OnHTTPError = func(host string, status int, ranged bool) {
+				reports++
+				if host != srv.Listener.Addr().String() || status != 403 || !ranged {
+					t.Errorf("unexpected HTTP error: %s %d ranged=%v", host, status, ranged)
+				}
+			}
 			err := New(dir, time.Second, 0, true).DownloadMusic(t.Context(), req, nil)
+			if mode == "forbidden later range" && reports != 1 {
+				t.Errorf("HTTP reports = %d", reports)
+			}
 			got, readErr := os.ReadFile(filepath.Join(dir, "song"))
 			if mode == "forbidden later range" && !rejected.Load() {
 				t.Fatal("last range was not requested")
@@ -657,5 +667,58 @@ func TestPrivateAddr(t *testing.T) {
 		if got := isPrivateAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("isPrivateAddr(%s) = %v", addr, got)
 		}
+	}
+}
+
+func TestDownloadURLPrivacy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/%zz?sig=private")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	dl := New(t.TempDir(), time.Second, 0, true)
+	for _, raw := range []string{srv.URL + "/%zz?sig=private", srv.URL + "/media?sig=private"} {
+		err := dl.DownloadMusic(t.Context(), Request{URL: raw, FileName: "song"}, nil)
+		if err == nil || strings.Contains(err.Error(), "private") {
+			t.Errorf("download should omit URL secrets, got %v", err)
+		}
+	}
+}
+
+func TestRedirectErrorReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/again?sig=hidden")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	err := New(t.TempDir(), time.Second, 0, true).DownloadFile(t.Context(), Request{URL: srv.URL, FileName: "img"})
+	if err == nil || !strings.Contains(err.Error(), "10 redirects") || strings.Contains(err.Error(), "hidden") || !strings.Contains(HTTPErrorReason(err), "10 redirects") {
+		t.Fatalf("redirect error = %v", err)
+	}
+	if got := HTTPErrorReason(fmt.Errorf("copy: %w", &http.ProtocolError{ErrorString: "hidden"})); got != "*http.ProtocolError" {
+		t.Fatalf("wrapped error = %q", got)
+	}
+}
+
+func TestForbiddenRangeAndFullDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "16")
+			w.Header().Set("Accept-Ranges", "bytes")
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	var modes []bool
+	req := Request{URL: srv.URL, FileName: "song", Refresh: &URLRefresh{}, OnHTTPError: func(host string, status int, ranged bool) {
+		if status != http.StatusForbidden {
+			t.Errorf("status = %d", status)
+		}
+		modes = append(modes, ranged)
+	}}
+	err := New(t.TempDir(), time.Second, 1, true).DownloadMusic(t.Context(), req, nil)
+	if !errors.Is(err, ErrRefreshURL) || len(modes) != 2 || !modes[0] || modes[1] {
+		t.Fatalf("ranged = %v, error = %v", modes, err)
 	}
 }

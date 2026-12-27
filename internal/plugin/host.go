@@ -116,7 +116,6 @@ func (r *Runtime) hostRead(_ context.Context, m api.Module, stream, bufPtr, bufC
 	}
 	n, err := state.readStream(stream, buf)
 	if err != nil {
-		state.logDebug("读取 HTTP 响应体失败: %v", err)
 		return -1
 	}
 	return int32(n)
@@ -263,7 +262,11 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		}
 		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL)
 		if err != nil {
+			s.log.Warnf("%s HTTP GET %s 媒体探测失败，原因 %s", s.plugin, u.Host, fetch.HTTPErrorReason(err))
 			return nil, errors.New("media probe failed")
+		}
+		if status >= http.StatusBadRequest {
+			s.log.Warnf("%s HTTP GET %s 媒体探测返回 %d", s.plugin, u.Host, status)
 		}
 		return okResponse(map[string]any{"status": status, "prefix": prefix})
 
@@ -345,9 +348,15 @@ type hostHTTPResponse struct {
 
 // httpStream 是一个尚未读完的 HTTP 响应体。
 type httpStream struct {
-	body   io.ReadCloser
-	cancel context.CancelFunc
-	read   int64
+	body    io.ReadCloser
+	cancel  context.CancelFunc
+	read    int64
+	method  string
+	host    string
+	start   time.Time
+	status  int
+	length  int64
+	readErr error
 }
 
 // httpRequest 发出请求并返回状态与响应头，响应体留在宿主，由插件经 host.read 读取。
@@ -396,16 +405,23 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err
 		}
-		s.logDebug("HTTP %s %s 失败，耗时 %s: %v", req.Method, logURL(u), time.Since(start).Round(time.Millisecond), err)
+		s.log.Warnf("%s HTTP %s %s 请求失败，耗时 %s，原因 %s", s.plugin, req.Method, u.Host, time.Since(start).Round(time.Millisecond), fetch.HTTPErrorReason(err))
 		return nil, err
 	}
-	s.logDebug("HTTP %s %s -> %d，耗时 %s", req.Method, logURL(u), resp.StatusCode, time.Since(start).Round(time.Millisecond))
+	level := logrus.DebugLevel
+	if resp.StatusCode >= http.StatusBadRequest {
+		level = logrus.WarnLevel
+	}
+	s.log.Logf(level, "%s HTTP %s %s -> %d，耗时 %s", s.plugin, req.Method, u.Host, resp.StatusCode, time.Since(start).Round(time.Millisecond))
 
 	if s.streams == nil {
 		s.streams = map[uint32]*httpStream{}
 	}
 	s.lastStream++
-	s.streams[s.lastStream] = &httpStream{body: resp.Body, cancel: cancel}
+	s.streams[s.lastStream] = &httpStream{
+		body: resp.Body, cancel: cancel, start: start,
+		method: req.Method, host: u.Host, status: resp.StatusCode, length: resp.ContentLength,
+	}
 	return &hostHTTPResponse{Status: resp.StatusCode, Headers: resp.Header, Stream: s.lastStream}, nil
 }
 
@@ -416,24 +432,31 @@ func (s *instanceState) readStream(id uint32, buf []byte) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("unknown stream %d", id)
 	}
-	for {
+	var reason string
+	for stream.readErr == nil {
 		n, err := stream.body.Read(buf)
 		stream.read += int64(n)
+		stream.readErr = err
 		if stream.read > s.maxHTTPBytes {
-			s.closeStream(id)
-			return 0, fmt.Errorf("response exceeds %d bytes", s.maxHTTPBytes)
+			stream.readErr = fmt.Errorf("response exceeds %d bytes", s.maxHTTPBytes)
+			reason = stream.readErr.Error()
+			break
 		}
+		// host.read 一次只能返回字节数或错误，保留同一次 Read 的尾部错误。
 		if n > 0 {
 			return n, nil
 		}
-		if err != nil {
-			s.closeStream(id)
-			if err == io.EOF {
-				return 0, nil
-			}
-			return 0, err
-		}
 	}
+	s.closeStream(id)
+	if stream.readErr == io.EOF {
+		return 0, nil
+	}
+	if reason == "" {
+		reason = fetch.HTTPErrorReason(stream.readErr)
+	}
+	s.log.Warnf("%s HTTP %s %s 响应体读取失败，状态 %d，已读 %d 字节，Content-Length=%d，耗时 %s，原因 %s",
+		s.plugin, stream.method, stream.host, stream.status, stream.read, stream.length, time.Since(stream.start).Round(time.Millisecond), reason)
+	return 0, stream.readErr
 }
 
 func (s *instanceState) closeStream(id uint32) {
