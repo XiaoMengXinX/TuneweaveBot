@@ -574,8 +574,8 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 	// 封面失败不阻断发歌
 	if track.CoverURL != "" {
 		picName := filepath.Join(filepath.Base(dir), "cover")
-		if err := a.dl.DownloadFile(ctx, fetch.Request{URL: track.CoverURL, FileName: picName, MaxBytes: tagging.MaxCoverBytes}); err != nil {
-			a.log.Errorln(err)
+		if err := a.dl.DownloadCover(ctx, track.CoverURL, track.Extra["cover_fallback_url"], picName, tagging.MaxCoverBytes); err != nil {
+			a.log.Warnf("%s 封面下载失败，原因 %s", ref.Key(), fetch.HTTPErrorReason(err))
 		} else {
 			picPath = filepath.Join(dir, "cover")
 			resized, err := tagging.ResizeCover(ctx, picPath)

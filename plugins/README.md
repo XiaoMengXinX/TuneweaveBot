@@ -301,6 +301,8 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 `Canonicalize` 查询详情后，可将后续解析需要的少量元数据放入 `Ref.ResolveData`（JSON字段 `resolve_data`，类型为字符串）。宿主在同一次请求中把它传给 `Metadata` 或 `Resolve`，缓存键仍为平台和规范歌曲ID。插件应校验对应的歌曲ID，字段缺失时按需查询。不要在其中存放凭据，也不要把临时数据带入返回的 `Track` 或 `TrackSummary`。
 
+插件可在 `Track.Extra["cover_fallback_url"]` 中提供原尺寸封面地址。下载 `Track.CoverURL` 返回HTTP 404时，宿主尝试该备用地址。遇到网络超时、连接重置或响应中断时，宿主重试原请求。封面最多补一次下载，与首次请求共用超时预算和大小限制。旧宿主忽略此字段。
+
 音频下载返回HTTP 403且还有重试次数时，宿主会重新调用一次 `Resolve`。插件可在 `Track.Extra["retry_resolve_data"]` 中返回供本次重试使用的字符串。宿主仅在重新解析时用该非空值替换 `Ref.ResolveData`，否则保留原值。插件可用歌曲ID和候选标识跳过上次失败的音源。该字段不得包含凭据或媒体直链。旧宿主忽略此字段。
 
 `Track.TagFormat` 可选 `TagFormatNetease163Key`、`TagFormatID3` 或空（不写标签）。`id3` 是通用格式，

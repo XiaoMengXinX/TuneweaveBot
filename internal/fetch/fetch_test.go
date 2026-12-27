@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -670,6 +673,65 @@ func TestPrivateAddr(t *testing.T) {
 	}
 }
 
+func TestDownloadCover(t *testing.T) {
+	for _, tc := range []struct {
+		name, fallback, wantPaths string
+		status                    int
+		wantErr                   bool
+	}{
+		{"original size", "/500", "/1200 /500", 404, false},
+		{"no fallback", "", "/1200", 404, true},
+		{"same URL", "/1200", "/1200", 404, true},
+		{"truncated", "/500", "/1200 /1200", 200, false},
+		{"forbidden", "/500", "/1200", 403, true},
+		{"oversized original", "/large", "/1200 /large", 404, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := strings.Fields(tc.wantPaths)
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					return
+				}
+				n := int(gets.Add(1))
+				if n > len(paths) || r.URL.Path != paths[n-1] {
+					t.Errorf("unexpected GET %d %s", n, r.URL.Path)
+				}
+				if n == 1 {
+					if tc.status == 200 {
+						w.Header().Set("Content-Length", "8")
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte("bad"))
+					return
+				}
+				if r.URL.Path == "/large" {
+					_, _ = w.Write([]byte("too large"))
+					return
+				}
+				_, _ = w.Write([]byte("picture"))
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			fallback := tc.fallback
+			if fallback != "" {
+				fallback = srv.URL + fallback
+			}
+			err := New(dir, time.Second, 3, true).DownloadCover(t.Context(), srv.URL+"/1200", fallback, "cover", 8)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("DownloadCover error = %v", err)
+			}
+			if int(gets.Load()) != len(paths) {
+				t.Errorf("GET count = %d, want %d", gets.Load(), len(paths))
+			}
+			data, readErr := os.ReadFile(filepath.Join(dir, "cover"))
+			if tc.wantErr && !os.IsNotExist(readErr) || !tc.wantErr && string(data) != "picture" {
+				t.Errorf("cover = %q, %v", data, readErr)
+			}
+		})
+	}
+}
+
 func TestDownloadURLPrivacy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/%zz?sig=private")
@@ -720,5 +782,57 @@ func TestForbiddenRangeAndFullDownload(t *testing.T) {
 	err := New(t.TempDir(), time.Second, 1, true).DownloadMusic(t.Context(), req, nil)
 	if !errors.Is(err, ErrRefreshURL) || len(modes) != 2 || !modes[0] || modes[1] {
 		t.Fatalf("ranged = %v, error = %v", modes, err)
+	}
+}
+
+type coverTransport func(*http.Request) (*http.Response, error)
+
+func (f coverTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestCoverRetryBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		firstError error
+	}{
+		{"timeout", os.ErrDeadlineExceeded},
+		{"reset", syscall.ECONNRESET},
+		{"budget exhausted", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				original := downloadTransport
+				defer func() { downloadTransport = original }()
+				downloadTransport = &http.Transport{}
+				var gets int
+				start := time.Now()
+				downloadTransport.RegisterProtocol("http", coverTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodHead {
+						return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+					}
+					gets++
+					if gets == 1 {
+						if tc.firstError == context.DeadlineExceeded {
+							<-r.Context().Done()
+						} else {
+							time.Sleep(time.Second)
+						}
+						return nil, tc.firstError
+					}
+					if deadline, _ := r.Context().Deadline(); !deadline.Equal(start.Add(3 * time.Second)) {
+						t.Errorf("retry deadline = %s", deadline)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("image")), ContentLength: 5}, nil
+				}))
+				err := New(dir, 3*time.Second, 3, true).DownloadCover(t.Context(), "http://cover.example/image", "", "cover", 8)
+				if tc.firstError == context.DeadlineExceeded {
+					if gets != 1 || !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("GETs = %d, err = %v", gets, err)
+					}
+				} else if gets != 2 || err != nil {
+					t.Fatalf("GETs = %d, err = %v", gets, err)
+				}
+			})
+		})
 	}
 }

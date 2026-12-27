@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -103,6 +106,34 @@ func New(savePath string, timeout time.Duration, retries int, allowPrivate bool)
 // DownloadFile 下载单个文件（如封面）到 savePath，不重试。
 func (dl *Downloader) DownloadFile(ctx context.Context, req Request) error {
 	return dl.download(ctx, req, 0, nil)
+}
+
+// DownloadCover 在同一超时预算内最多补一次下载。高清图不存在时改用原图。
+func (dl *Downloader) DownloadCover(ctx context.Context, primary, fallback, name string, maxBytes int64) error {
+	if dl.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dl.timeout)
+		defer cancel()
+	}
+	req := Request{URL: primary, FileName: name, MaxBytes: maxBytes}
+	err := dl.DownloadFile(ctx, req)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if hasStatus(err, http.StatusNotFound) {
+		if fallback == "" || fallback == primary {
+			return err
+		}
+		req.URL = fallback
+	} else if !transientCoverError(err) {
+		return err
+	}
+	return dl.DownloadFile(ctx, req)
+}
+
+func transientCoverError(err error) bool {
+	e, ok := errors.AsType[net.Error](err)
+	return (ok && e.Timeout()) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // DownloadMusic 下载歌曲，失败时按 retries 重试并复用已下载的分片。
