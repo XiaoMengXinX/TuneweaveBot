@@ -814,6 +814,8 @@ func TestCoverRetryBudget(t *testing.T) {
 					if gets == 1 {
 						if tc.firstError == context.DeadlineExceeded {
 							<-r.Context().Done()
+							// 虚拟时钟下单次请求和总预算同时到期，等两个取消回调都执行完。
+							synctest.Wait()
 						} else {
 							time.Sleep(time.Second)
 						}
