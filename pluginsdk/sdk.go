@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
@@ -164,6 +165,10 @@ type response struct {
 	Error *Error `json:"error,omitempty"`
 }
 
+// 同一 WASM 实例串行处理动作。共享的 HTTP 客户端在发请求时读取本次调用，
+// 以便没有 context 参数的第三方库也能使用当前截止时间。
+var activeCall atomic.Pointer[Context]
+
 func init() { hostlink.Handle = handle }
 
 // handle 处理一次宿主调用，input 是请求信封，blob 是随请求传递的原始字节。
@@ -189,6 +194,8 @@ func handle(input, blob []byte) (out []byte) {
 	if req.DeadlineMS != 0 {
 		ctx.deadline = time.UnixMilli(req.DeadlineMS)
 	}
+	activeCall.Store(ctx)
+	defer activeCall.Store(nil)
 	data, err := registered.dispatch(ctx, req.Action, req.Payload, blob)
 	if err != nil {
 		if pluginErr, ok := errors.AsType[*Error](err); ok {

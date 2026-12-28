@@ -1,6 +1,7 @@
 package pluginsdk
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -53,6 +54,23 @@ func (c *Context) Deadline() (deadline time.Time, ok bool) {
 		return time.Time{}, false
 	}
 	return c.deadline, !c.deadline.IsZero()
+}
+
+// CallContext 为当前动作创建独立的 Go context。旧宿主未提供截止时间时仅支持主动取消。
+func (c *Context) CallContext() (context.Context, context.CancelFunc) {
+	if deadline, ok := c.Deadline(); ok {
+		return context.WithDeadline(context.Background(), deadline)
+	}
+	return context.WithCancel(context.Background())
+}
+
+// Remaining 返回当前动作的剩余时间。已到期时返回 0，旧宿主未提供时 ok 为 false。
+func (c *Context) Remaining() (left time.Duration, ok bool) {
+	deadline, ok := c.Deadline()
+	if !ok {
+		return 0, false
+	}
+	return max(0, time.Until(deadline)), true
 }
 
 // 日志级别。

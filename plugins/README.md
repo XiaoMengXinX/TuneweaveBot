@@ -370,11 +370,13 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | --- | --- |
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
 | `c.Deadline()` | 返回本次宿主调用的截止时间和是否设置。旧宿主未提供截止时间时，第二个返回值为 `false`。 |
+| `c.CallContext()` | 返回带有本次调用截止时间的Go context和取消函数。每次动作单独获取，用完调用`cancel()`。旧宿主下仅支持主动取消。 |
+| `c.Remaining()` | 返回剩余时长和截止时间是否已设置。已到期返回`0, true`，旧宿主未提供时返回`0, false`。 |
 | `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`call_timeout`/`memory_mb`/`proxy`/`github_token`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
 | `c.KVCompareAndSwapMany(changes)` | `c.CanBatchKV`为真时，原子比较并更新本插件的多个键。任一旧值不匹配则返回false并保留全部原值。`KVChange`的Old和Value用nil表示键不存在，空字节串表示键存在且值为空。 |
 | `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |
-| `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client` |
+| `pluginsdk.NewHTTPClient()` | 经宿主发请求的 `*http.Client`。共享客户端在发送时取当前动作与请求中较早的截止时间。 |
 | `c.ProbeMedia(url)` | `c.CanProbeMedia`为真时，按下载器的网络策略读取文件头。返回HTTP状态码和成功响应的前64字节，供插件确认媒体格式。 |
 | `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |
 

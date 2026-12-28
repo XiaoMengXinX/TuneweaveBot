@@ -75,8 +75,16 @@ func (hostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		TimeoutMS      int64       `json:"timeout_ms,omitempty"`
 		ReadErrorCodes bool        `json:"read_error_codes"`
 	}{Method: req.Method, URL: req.URL.String(), Headers: req.Header, ReadErrorCodes: true}
-	if deadline, ok := req.Context().Deadline(); ok {
-		in.TimeoutMS = max(time.Until(deadline).Milliseconds(), 1)
+	deadline, timed := req.Context().Deadline()
+	if call, ok := activeCall.Load().Deadline(); ok && (!timed || call.Before(deadline)) {
+		deadline, timed = call, true
+	}
+	if timed {
+		// WASM 从阻塞的宿主调用返回时，取消通知可能尚未执行。
+		in.TimeoutMS = time.Until(deadline).Milliseconds()
+		if in.TimeoutMS <= 0 {
+			return nil, context.DeadlineExceeded
+		}
 	}
 	var out struct {
 		Status  int         `json:"status"`
