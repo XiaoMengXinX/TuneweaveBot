@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,8 +15,10 @@ var recognizeClient = &ncm.Client{HTTP: pluginsdk.NewHTTPClient()}
 // recognizer 实现 pluginsdk.Recognizer。
 type recognizer struct{}
 
-func (recognizer) Recognize(_ *pluginsdk.Context, audio []byte, _ string) (*pluginsdk.Ref, error) {
-	response, err := recognizeClient.Recognize(context.Background(), audio)
+func (recognizer) Recognize(c *pluginsdk.Context, audio []byte, _ string) (*pluginsdk.Ref, error) {
+	ctx, cancel := c.CallContext()
+	defer cancel()
+	response, err := recognizeClient.Recognize(ctx, audio)
 	if err != nil {
 		return nil, err
 	}

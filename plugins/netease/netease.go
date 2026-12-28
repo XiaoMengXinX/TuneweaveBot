@@ -235,6 +235,9 @@ func (c *apiClient) SearchSongs(ctx *pluginsdk.Context, keyword string, limit, o
 		if (tried || !last) && !c.searchAvailable(ctx, i, c.now()) {
 			continue
 		}
+		if left, ok := ctx.Remaining(); tried && ok && left < time.Second {
+			return nil, 0, lastErr
+		}
 		tried = true
 		items, total, code, err := endpoint(data, cfg)
 		if err != nil {

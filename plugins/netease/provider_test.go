@@ -541,3 +541,14 @@ func TestBatchErrors(t *testing.T) {
 		t.Errorf("lyrics: got %v, want rate_limited", err)
 	}
 }
+
+func TestSearchStopsBeforeDeadline(t *testing.T) {
+	h := plugintest.New(t)
+	h.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	calls := 0
+	setTestClient(t, func(r *http.Request) (*http.Response, error) { calls++; return jsonResponse(`{"code":405}`), nil })
+	err := h.Call("provider.search", map[string]any{"keyword": "test", "limit": 10}, nil, nil)
+	if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeRateLimited || calls != 1 {
+		t.Fatalf("search calls = %d, error = %v", calls, err)
+	}
+}
