@@ -249,9 +249,14 @@ func TestResolve(t *testing.T) {
 	setTestClient(t, func(*http.Request) (*http.Response, error) {
 		return jsonResponse(`{"/api/v3/song/detail":` + detail + `,"/api/song/enhance/player/url/v1":{"code":200,"data":[{"url":"https://m8.music.126.net/1.mp3","size":32000,"md5":"abc"}]}}`), nil
 	})
-	track, err := resolve(pluginsdk.Ref{ID: "123"})
+	host := plugintest.New(t)
+	track, err := (provider{}).Resolve(&pluginsdk.Context{}, pluginsdk.Ref{ID: "123"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(host.Logs) != 1 || host.Logs[0].Level != pluginsdk.LevelDebug ||
+		!strings.Contains(host.Logs[0].Message, "MP3（128 kbps，0.03 MiB）") || strings.Contains(host.Logs[0].Message, "://") {
+		t.Fatalf("unexpected resolve log: %+v", host.Logs)
 	}
 	if track.AudioURL != "https://m8.music.126.net/1.mp3" || track.Ext != "mp3" || track.Size != 32000 || track.MD5 != "abc" {
 		t.Errorf("track = %+v", track)

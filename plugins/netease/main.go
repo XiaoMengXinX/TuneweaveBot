@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
@@ -126,10 +127,10 @@ func (provider) Lyrics(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Lyri
 // logResolve 以 debug 级别记录解析到的音频（请求音质、实际格式、码率与大小）或无音源原因。
 func logResolve(c *pluginsdk.Context, ref pluginsdk.Ref, t *pluginsdk.Track, err error) {
 	if noAudio, ok := err.(*pluginsdk.NoAudio); ok {
-		c.Log(pluginsdk.LevelDebug, fmt.Sprintf("netease: 歌曲 %s 无可用音源（code=%d fee=%d）", ref.ID, noAudio.Code, noAudio.Fee))
+		c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 无可用音源（code=%d，fee=%d）", ref.ID, noAudio.Code, noAudio.Fee))
 		return
 	}
 	if err == nil {
-		c.Log(pluginsdk.LevelDebug, fmt.Sprintf("netease: 歌曲 %s 请求音质 %s，获得 %s，%dkbps，%.2fMB", ref.ID, client.level, t.Ext, t.BitRate/1000, float64(t.Size)/(1<<20)))
+		c.Log(pluginsdk.LevelDebug, fmt.Sprintf("歌曲 %s 请求音质 %s，实际为 %s（%d kbps，%.2f MiB）", ref.ID, client.level, strings.ToUpper(t.Ext), t.BitRate/1000, float64(t.Size)/(1<<20)))
 	}
 }
