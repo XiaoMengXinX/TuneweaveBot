@@ -292,7 +292,9 @@ const zh = {
     empty: '没有日志',
     emptyLevel: '这一天没有这个级别的记录',
     emptyDay: '这一天没有日志',
-    expandHint: '点击一条日志可展开全文。',
+    request: '请求',
+    count: (n: number) => `${n}条`,
+    expandHint: '同一请求的日志已合并，点按可查看详情。',
   },
 }
 
@@ -584,7 +586,9 @@ const en: Messages = {
     empty: 'No logs',
     emptyLevel: 'No entries of this level on this day',
     emptyDay: 'No logs on this day',
-    expandHint: 'Tap an entry to show it in full.',
+    request: 'Request',
+    count: (n: number) => `${n} entries`,
+    expandHint: 'Logs are grouped by request. Tap to see details.',
   },
 }
 

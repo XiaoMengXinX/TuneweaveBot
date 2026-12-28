@@ -67,8 +67,9 @@ func TestRequestLogLevels(t *testing.T) {
 	if len(entries) != 2 || entries[0].Level != "WARNING" || entries[1].Level != "INFO" {
 		t.Fatalf("entries: %+v", entries)
 	}
-	id, _, ok := strings.Cut(entries[0].Message, " | ")
-	if !ok || id == "------" || !strings.HasPrefix(entries[1].Message, id+" | webapp") || strings.Contains(terminal.String(), id) {
+	id := entries[0].RequestID
+	if id == "" || id != entries[1].RequestID || entries[0].Module != "kuwo" || entries[1].Module != "webapp" ||
+		entries[0].Message != "TOPIC_CLOSED" || strings.Contains(terminal.String(), id) {
 		t.Fatalf("entries: %+v, terminal: %q", entries, terminal.String())
 	}
 }

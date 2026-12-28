@@ -14,10 +14,12 @@ import (
 )
 
 type logEntry struct {
-	Time    string `json:"time"`
-	Level   string `json:"level"`
-	Message string `json:"message"`
-	Caller  string `json:"caller"`
+	Time      string `json:"time"`
+	Level     string `json:"level"`
+	RequestID string `json:"request_id,omitempty"`
+	Module    string `json:"module,omitempty"`
+	Message   string `json:"message"`
+	Caller    string `json:"caller"`
 }
 
 const (
@@ -28,8 +30,8 @@ const (
 )
 
 var (
-	// 同一天可能包含升级前后的两种日志。请求 ID 和模块保留在面板消息中。
-	logHead       = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \| ([A-Z]{3}) \| `)
+	// 同一天可能包含两种格式。只匹配行首的固定字段，正文可以包含竖线。
+	logHead       = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \| ([A-Z]{3}) \| ([0-9a-f]{6}|------) \| ([^\s|]+) +\| `)
 	legacyLogHead = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[([A-Z]+)\] `)
 	logCaller     = regexp.MustCompile(` \(([^()\s]+:\d+)\)$`)
 )
@@ -97,7 +99,14 @@ func parseLogs(text string) []logEntry {
 	var entries []logEntry
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if m := logHead.FindStringSubmatch(line); m != nil {
-			entries = append(entries, logEntry{Time: m[1], Level: logging.LevelName(m[2]), Message: line[len(m[0]):]})
+			id := m[3]
+			if id == "------" {
+				id = ""
+			}
+			entries = append(entries, logEntry{
+				Time: m[1], Level: logging.LevelName(m[2]), RequestID: id,
+				Module: m[4], Message: line[len(m[0]):],
+			})
 		} else if m := legacyLogHead.FindStringSubmatch(line); m != nil {
 			entries = append(entries, logEntry{Time: m[1], Level: m[2], Message: line[len(m[0]):]})
 		} else if len(entries) > 0 {

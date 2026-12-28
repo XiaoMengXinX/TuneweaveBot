@@ -174,7 +174,7 @@ func TestReadLogsAcrossUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	data := "2026/12/28 10:00:00 [WARNING] 旧日志 (app.go:1)\n" +
 		"2026-12-28 10:00:01.456 | INF | ------ | core         | 启动 (main.go:95)\n" +
-		"2026-12-28 10:00:02.789 | WRN | a3f82c | kuwo         | 读取失败\nunexpected EOF (host.go:457)\n"
+		"2026-12-28 10:00:02.789 | WRN | a3f82c | kuwo         | 读取失败 | 206\nunexpected EOF (host.go:457)\n"
 	if err := os.WriteFile(filepath.Join(dir, "2026-12-28.log"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +182,22 @@ func TestReadLogsAcrossUpgrade(t *testing.T) {
 	if err != nil || len(entries) != 2 || entries[1].Message != "旧日志" {
 		t.Fatalf("warnings: %+v, %v", entries, err)
 	}
-	if got := entries[0]; got.Time != "2026-12-28 10:00:02.789" || got.Caller != "host.go:457" || got.Message != "a3f82c | kuwo         | 读取失败\nunexpected EOF" {
+	if got := entries[0]; got.Time != "2026-12-28 10:00:02.789" || got.Caller != "host.go:457" || got.Module != "kuwo" || got.RequestID != "a3f82c" || got.Message != "读取失败 | 206\nunexpected EOF" {
 		t.Fatalf("new log: %+v", got)
+	}
+}
+
+func TestLogColumns(t *testing.T) {
+	entries := parseLogs("2026-12-28 14:10:46.498 | INF | ------ | core         | 已启动 (main.go:95)\n" +
+		"2026-12-28 14:10:46.499 | DBG | 000001 | youtubemusic | A | B\n  C | D (host.go:12)\n" +
+		"2026/12/28 14:10:47 [INFO] 82016f | kuwo | 旧消息 (main.go:1)")
+	want := []logEntry{
+		{Time: "2026-12-28 14:10:46.498", Level: "INFO", Module: "core", Message: "已启动", Caller: "main.go:95"},
+		{Time: "2026-12-28 14:10:46.499", Level: "DEBUG", Module: "youtubemusic", RequestID: "000001", Message: "A | B\n  C | D", Caller: "host.go:12"},
+		{Time: "2026/12/28 14:10:47", Level: "INFO", Message: "82016f | kuwo | 旧消息", Caller: "main.go:1"},
+	}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("parsed entries: %+v", entries)
 	}
 }
 

@@ -6,6 +6,7 @@ import { get, query, type LogEntry, type Logs as LogsData } from '../../lib/api'
 import { formatDay, formatMonth } from '../../lib/format'
 import { haptic } from '../../lib/telegram'
 import { t } from '../../lib/i18n'
+import { groupLogs, type LogGroup } from './logGroups'
 
 const LEVELS = [
   { value: '', label: t.logs.all },
@@ -18,21 +19,6 @@ const LEVELS = [
 const BADGE: Record<string, string> = { WARNING: 'warn', ERROR: 'danger', FATAL: 'danger', PANIC: 'danger', INFO: 'accent' }
 const LABEL: Record<string, string> = { WARNING: 'WARN' }
 const LIVE_INTERVAL = 2000
-
-/** 给每条日志一个不随列表增长而变化的 key：内容相同的条目按出现次序区分 */
-function keyed(entries: LogEntry[]): [string, LogEntry][] {
-  const seen = new Map<string, number>()
-  // 从最旧的一条开始计数，新日志追加在前面时已有条目的序号不变
-  return entries
-    .toReversed()
-    .map((entry): [string, LogEntry] => {
-      const id = `${entry.time}|${entry.caller}|${entry.message}`
-      const n = seen.get(id) ?? 0
-      seen.set(id, n + 1)
-      return [`${id}|${n}`, entry]
-    })
-    .reverse()
-}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -102,17 +88,64 @@ function Calendar({
   )
 }
 
-function Entry({ entry }: { entry: LogEntry }) {
-  const [open, setOpen] = useState(false)
+function Level({ level }: { level: string }) {
+  return <span className={`badge ${BADGE[level] ?? ''}`}>{LABEL[level] ?? level}</span>
+}
+
+function EventDetail({ entry }: { entry: LogEntry }) {
   return (
-    <div className={`log ${open ? 'open' : ''}`} onClick={() => setOpen(!open)}>
+    <li>
       <div className="log-head">
-        <span className={`badge ${BADGE[entry.level] ?? ''}`}>{LABEL[entry.level] ?? entry.level}</span>
-        {/* 页面只显示一天的日志，时间只保留时分秒 */}
-        <span className="num">{entry.time.slice(11)}</span>
-        <span className="caller mono truncate">{entry.caller}</span>
+        <Level level={entry.level} />
+        <span className="log-module truncate">{entry.module}</span>
+        <time className="num">{entry.time.slice(11)}</time>
       </div>
       <div className="log-msg">{entry.message}</div>
+      {entry.caller && <div className="log-caller mono">{entry.caller}</div>}
+    </li>
+  )
+}
+
+function Entry({ group }: { group: LogGroup }) {
+  const [open, setOpen] = useState(false)
+  const { summary, entries } = group
+  const multiple = entries.length > 1
+  const showTimeline = open && multiple
+  return (
+    <div className="log">
+      <button className="log-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="log-head">
+          {showTimeline ? (
+            <span className="log-module">{t.logs.request} <span className="mono">#{summary.request_id}</span></span>
+          ) : (
+            <>
+              <Level level={summary.level} />
+              {summary.module && <span className="log-module truncate">{summary.module}</span>}
+            </>
+          )}
+          {multiple && <span className="log-count">{t.logs.count(entries.length)}</span>}
+          {!showTimeline && <time className="num">{open ? summary.time.slice(11) : entries[0].time.slice(11, 19)}</time>}
+          <Icon name="chevron" size={15} />
+        </span>
+        {!open && <span className="log-msg">{summary.message}</span>}
+      </button>
+      {open && (
+        <div className="log-detail selectable">
+          {multiple ? (
+            <ol className="log-events">
+              {entries.map((entry, i) => <EventDetail key={entries.length - i} entry={entry} />)}
+            </ol>
+          ) : (
+            <>
+              <div className="log-msg">{summary.message}</div>
+              <div className="log-meta">
+                {summary.request_id && <span>{t.logs.request} <span className="mono">#{summary.request_id}</span></span>}
+                {summary.caller && <span className="mono">{summary.caller}</span>}
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -199,9 +232,9 @@ export function Logs() {
               {level ? t.logs.emptyLevel : t.logs.emptyDay}
             </Empty>
           ) : (
-            <div className="card" style={{ opacity: logs.isPlaceholderData ? 0.55 : 1, transition: 'opacity var(--t-fast) ease-out' }}>
-              {keyed(data!.entries).map(([key, entry]) => (
-                <Entry key={key} entry={entry} />
+            <div key={data!.date} className="card" style={{ opacity: logs.isPlaceholderData ? 0.55 : 1, transition: 'opacity var(--t-fast) ease-out' }}>
+              {groupLogs(data!.entries).map((group) => (
+                <Entry key={group.key} group={group} />
               ))}
             </div>
           )}

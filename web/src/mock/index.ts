@@ -131,11 +131,11 @@ const QR =
     ).join('')}</svg>`,
   )
 
-const LOG_MESSAGES: [string, string, string][] = [
-  ['INFO', 'netease 登录成功: 小明', 'cookie_watch.go:109'],
+const LOG_MESSAGES: [string, string, string, string?][] = [
+  ['INFO', '登录成功：小明', 'cookie_watch.go:109', 'netease'],
   ['INFO', '面板服务已启动: 127.0.0.1:8080 -> https://bot.example.com/', 'webapp.go:52'],
-  ['WARNING', 'telegram: Too Many Requests: retry after 3', 'handlers_music.go:38'],
-  ['ERROR', '下载失败: Get "https://m801.music.126.net/…/a.flac": context deadline exceeded', 'handlers_music.go:128'],
+  ['WARNING', 'HTTP GET kw-lv.kuwo.cn 响应体读取失败，状态 206，已读 0 字节，Content-Length=160，耗时 1.103s，原因 context deadline exceeded', 'host.go:456', 'kuwo'],
+  ['ERROR', '插件错误：读取响应体失败', 'handlers_music.go:335', 'kuwo'],
   ['INFO', '歌曲无可用音源: netease 1901371647, no audio url: 版权方要求，当前歌曲暂无法播放 (code 404, fee 1)', 'handlers_music.go:112'],
   ['DEBUG', 'SQL [0.212ms] [rows:1] SELECT * FROM `song_infos` WHERE provider = "netease" AND track_id = "186016" AND `song_infos`.`deleted_at` IS NULL ORDER BY `song_infos`.`id` LIMIT 1', 'store.go:103'],
   ['ERROR', 'panic: runtime error: index out of range [3] with length 3\ngoroutine 88 [running]:\nruntime/debug.Stack()\n\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\ngithub.com/XiaoMengXinX/TuneweaveBot/internal/bot.(*App).recoverMiddleware.func1.1()', 'middleware.go:19'],
@@ -417,11 +417,14 @@ export async function handle(method: string, url: string, body: unknown): Promis
       const count = date === today ? Math.floor(Date.now() / 2000) : 25
       const entries: T.LogEntry[] = Array.from({ length: Math.min(count, 60) }, (_, i) => {
         const n = count - i
-        const [lvl, message, caller] = LOG_MESSAGES[(n * 5 + 3) % LOG_MESSAGES.length]
+        const index = n % LOG_MESSAGES.length
+        const [lvl, message, caller, module] = LOG_MESSAGES[index]
         // 每条日志的时间固定：第 n 条产生于第 n 个 2 秒
         const at = new Date(n * 2000)
         return {
-          time: `${date.replaceAll('-', '/')} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`,
+          time: `${date} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}.000`,
+          module,
+          request_id: index === 2 || index === 3 ? Math.floor(n / LOG_MESSAGES.length).toString(16).padStart(6, '0').slice(-6) : undefined,
           level: lvl,
           message,
           caller,

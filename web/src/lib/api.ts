@@ -280,6 +280,8 @@ export interface Logs {
 export interface LogEntry {
   time: string
   level: string
+  module?: string
+  request_id?: string
   message: string
   caller: string
 }
