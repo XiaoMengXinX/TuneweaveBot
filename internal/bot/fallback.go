@@ -3,11 +3,13 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
@@ -39,12 +41,20 @@ func (a *App) matchFallback(ctx context.Context, ref provider.Ref, dest string) 
 		return found, nil
 	}
 	found, err := a.findFallback(ctx, ref, dest)
-	if err == nil {
-		cached := found
-		cached.ResolveData = ""
-		a.matches.store(key, cached, time.Now(), searchCacheTTL)
+	if err != nil {
+		source := ref.Provider
+		if failure, ok := errors.AsType[*musicFailure](err); ok {
+			source = failure.provider
+		}
+		return provider.Ref{}, &musicFailure{
+			provider: source,
+			cause:    fmt.Errorf("歌曲 %s:%s 匹配备用音源 %s 失败：%w", ref.Provider, logging.Field(ref.ID), dest, err),
+		}
 	}
-	return found, err
+	cached := found
+	cached.ResolveData = ""
+	a.matches.store(key, cached, time.Now(), searchCacheTTL)
+	return found, nil
 }
 
 func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (provider.Ref, error) {

@@ -56,8 +56,9 @@ func TestLoginFallback(t *testing.T) {
 	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
 		return results, len(results), nil
 	}
-	if _, err := a.matchFallback(ctx, ref, dst.Name()); !errors.Is(err, provider.ErrNoResult) {
-		t.Fatalf("wrong recording: %v", err)
+	_, miss := a.matchFallback(ctx, ref, dst.Name())
+	if !errors.Is(miss, provider.ErrNoResult) {
+		t.Fatalf("wrong recording: %v", miss)
 	}
 	original.Title = "B Song"
 	results = append(results, provider.TrackSummary{Ref: provider.Ref{ID: "correct"}, Title: "b song", Artists: original.Artists, DurationMS: 214000})
@@ -115,6 +116,7 @@ func TestLoginFallback(t *testing.T) {
 	a.log.SetLevel(logrus.ErrorLevel)
 	a.log.SetOutput(&buf)
 	a.log.SetFormatter(logging.Formatter{})
+	a.logMusicError(ctx, miss)
 	a.logMusicError(ctx, err)
 	original.Title = "Uncached"
 	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
@@ -127,7 +129,9 @@ func TestLoginFallback(t *testing.T) {
 	a.logMusicError(ctx, err)
 	a.logMusicError(ctx, errors.New("send failed"))
 	logs := strings.Join(strings.Fields(buf.String()), " ")
-	if !strings.Contains(logs, "| alternate | alternate failure") || !strings.Contains(logs, "| alternate | "+provider.ErrRateLimited.Error()) ||
+	if !strings.Contains(logs, "| "+src.Name()+" | 歌曲 "+ref.Key()+" 匹配备用音源 alternate 失败：no result") ||
+		!strings.Contains(logs, "| alternate | 歌曲 correct 解析失败：alternate failure") ||
+		!strings.Contains(logs, "| alternate | 歌曲 "+src.Name()+":uncached 匹配备用音源 alternate 失败："+provider.ErrRateLimited.Error()) ||
 		!strings.Contains(logs, "| telegram | send failed") {
 		t.Fatalf("incorrect module: %s", &buf)
 	}
