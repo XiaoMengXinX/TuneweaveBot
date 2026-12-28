@@ -15,14 +15,14 @@ import (
 func ValidateURL(ctx context.Context, raw string, allowPrivate bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("下载地址无效: %w", err)
+		return errInvalidAddress
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("不支持的下载协议 %q", u.Scheme)
+		return errUnsupportedScheme
 	}
 	host := u.Hostname()
 	if host == "" {
-		return fmt.Errorf("下载地址缺少主机名")
+		return errMissingHost
 	}
 	if allowPrivate {
 		return nil

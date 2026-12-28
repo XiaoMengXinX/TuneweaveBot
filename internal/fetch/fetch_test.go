@@ -3,6 +3,7 @@ package fetch
 import (
 	"context"
 	"crypto/md5"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
@@ -534,7 +535,7 @@ func TestDownloadSizeLimit(t *testing.T) {
 }
 
 func TestDownloadRangeResponse(t *testing.T) {
-	for _, mode := range []string{"ignored", "forbidden later range", "missing Content-Range"} {
+	for _, mode := range []string{"ignored", "forbidden later range", "invalid Content-Range"} {
 		t.Run(mode, func(t *testing.T) {
 			const data = "0123456789abcdef"
 			var rejected atomic.Bool
@@ -548,7 +549,8 @@ func TestDownloadRangeResponse(t *testing.T) {
 					http.ServeContent(w, r, "song", time.Time{}, strings.NewReader(data))
 					return
 				}
-				if r.Header.Get("Range") != "" && mode == "missing Content-Range" {
+				if r.Header.Get("Range") != "" && mode == "invalid Content-Range" {
+					w.Header().Set("Content-Range", "bytes 1-4/16")
 					w.WriteHeader(http.StatusPartialContent)
 					_, _ = w.Write([]byte("xxxx"))
 					return
@@ -574,11 +576,11 @@ func TestDownloadRangeResponse(t *testing.T) {
 			if mode == "forbidden later range" && !rejected.Load() {
 				t.Fatal("last range was not requested")
 			}
-			if mode != "missing Content-Range" {
+			if mode != "invalid Content-Range" {
 				if err != nil || string(got) != data {
 					t.Fatalf("single stream fallback: %q, %v", got, err)
 				}
-			} else if err == nil || !os.IsNotExist(readErr) {
+			} else if !errors.Is(err, errInvalidRange) || !strings.Contains(err.Error(), "预期 bytes ") || !strings.Contains(err.Error(), "实际 bytes 1-4/16") || !os.IsNotExist(readErr) {
 				t.Fatalf("invalid range: %q, %v", got, err)
 			}
 		})
@@ -747,6 +749,42 @@ func TestDownloadURLPrivacy(t *testing.T) {
 	}
 }
 
+func TestHTTPErrorReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&net.DNSError{IsNotFound: true, Name: "cdn.example", Err: "no such host"}, "lookup cdn.example: no such host"},
+		{&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, "x509: certificate signed by unknown authority"},
+		{&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, "x509: certificate has expired or is not yet valid"},
+		{&tls.CertificateVerificationError{Err: x509.HostnameError{Host: "hidden"}}, "x509: certificate hostname mismatch"},
+		{&os.PathError{Path: "hidden", Err: syscall.EACCES}, syscall.EACCES.Error()},
+		{errInvalidRange, errInvalidRange.Error()},
+		{http.ErrBodyReadAfterClose, http.ErrBodyReadAfterClose.Error()},
+	} {
+		if got := HTTPErrorReason(tc.err); got != tc.want {
+			t.Errorf("%T: got %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestHTTPDiagnosticDetail(t *testing.T) {
+	for _, msg := range []string{`malformed HTTP response "private"`, `net/http: HTTP/1.x transport connection broken: malformed MIME header line: "private"`} {
+		if got := HTTPErrorReason(errors.New(msg)); strings.Contains(got, "private") || !strings.Contains(got, "malformed") {
+			t.Fatal(got)
+		}
+	}
+	err := &net.OpError{Op: "read", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}, Err: syscall.ECONNRESET}
+	if got := HTTPErrorReason(err); got != err.Error() {
+		t.Fatal(got)
+	}
+	resp := &http.Response{Header: http.Header{"Content-Range": {"bytes 4-6/100", "token=private"}}, ContentLength: 3}
+	got := HTTPErrorReason(rangeMismatch(resp, "bytes 0-41/100", 42))
+	if !strings.Contains(got, "实际 bytes 4-6/100") || !strings.Contains(got, "Content-Length 预期 42，实际 3") || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+}
+
 func TestRedirectErrorReason(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/again?sig=hidden")
@@ -757,7 +795,7 @@ func TestRedirectErrorReason(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "10 redirects") || strings.Contains(err.Error(), "hidden") || !strings.Contains(HTTPErrorReason(err), "10 redirects") {
 		t.Fatalf("redirect error = %v", err)
 	}
-	if got := HTTPErrorReason(fmt.Errorf("copy: %w", &http.ProtocolError{ErrorString: "hidden"})); got != "*http.ProtocolError" {
+	if got := HTTPErrorReason(fmt.Errorf("copy: %w", &http.ProtocolError{ErrorString: "bad chunk size"})); got != "copy: bad chunk size" {
 		t.Fatalf("wrapped error = %q", got)
 	}
 }

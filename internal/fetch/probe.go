@@ -31,7 +31,7 @@ func (dl *Downloader) ProbeMedia(ctx context.Context, rawURL string) (int, []byt
 	}
 	if resp.StatusCode == http.StatusPartialContent {
 		if _, ok := probeTotal(resp, size); !ok {
-			return 0, nil, errRangeIgnored
+			return 0, nil, rangeMismatch(resp, fmt.Sprintf("bytes 0-%d/总长度", size-1), size)
 		}
 	}
 	prefix := make([]byte, size)

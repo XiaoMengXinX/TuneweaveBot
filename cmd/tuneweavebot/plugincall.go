@@ -11,6 +11,7 @@ import (
 	"github.com/sirupsen/logrus"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
@@ -45,6 +46,7 @@ func pluginCall(ctx context.Context, args []string, pluginConfig, blobPath strin
 	defer st.Close()
 	log := logrus.New()
 	log.SetOutput(os.Stderr)
+	log.SetFormatter(logging.Formatter{})
 	log.SetLevel(logrus.DebugLevel)
 
 	scratch, err := os.MkdirTemp("", "tuneweave-plugin-call-")

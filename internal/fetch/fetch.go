@@ -144,7 +144,7 @@ func (dl *Downloader) DownloadMusic(ctx context.Context, req Request, progress f
 func (req Request) httpRequest(ctx context.Context) (*http.Request, error) {
 	get, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
 	if err != nil {
-		return nil, errors.New("下载地址无效")
+		return nil, errInvalidAddress
 	}
 	for old, replacement := range req.Policy.HostReplace {
 		get.URL.Host = strings.ReplaceAll(get.URL.Host, old, replacement)

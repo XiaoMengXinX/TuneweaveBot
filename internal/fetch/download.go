@@ -296,8 +296,9 @@ func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64
 		return statusError{code: resp.StatusCode, host: resp.Request.URL.Host}
 	}
 	if end != 0 {
-		if value := resp.Header.Get("Content-Range"); value != fmt.Sprintf("bytes %d-%d/%d", start, end-1, t.info.size) {
-			return fmt.Errorf("unexpected Content-Range: %s", value)
+		want := fmt.Sprintf("bytes %d-%d/%d", start, end-1, t.info.size)
+		if resp.Header.Get("Content-Range") != want {
+			return rangeMismatch(resp, want, end-start)
 		}
 	}
 	var body io.Reader = resp.Body

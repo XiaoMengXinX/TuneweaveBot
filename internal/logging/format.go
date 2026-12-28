@@ -94,9 +94,9 @@ func (f Formatter) Format(entry *logrus.Entry) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "%-*s | ", moduleWidth, module)
 	}
-	b.WriteString(entry.Message)
+	b.WriteString(truncate(redact(entry.Message), 4096))
 	if err := entry.Data[logrus.ErrorKey]; err != nil {
-		fmt.Fprintf(&b, "：%v", err)
+		b.WriteString("：" + Field(fmt.Sprint(err)))
 	}
 	if f.File && entry.Caller != nil {
 		fmt.Fprintf(&b, " (%s:%d)", filepath.Base(entry.Caller.File), entry.Caller.Line)
