@@ -160,10 +160,10 @@ func (c *apiClient) checkSongCode(endpoint string, code int) error {
 				return err
 			}
 		}
-		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, "netease "+endpoint)
+		return pluginsdk.Fail(pluginsdk.CodeAuthRequired, fmt.Sprintf("netease %s (code %d)", endpoint, code))
 	}
 	if code == 404 && (endpoint == api.SongDetailAPI || endpoint == api.SongLyricAPI) {
-		return pluginsdk.Fail(pluginsdk.CodeNotFound, "netease "+endpoint)
+		return pluginsdk.Fail(pluginsdk.CodeNotFound, fmt.Sprintf("netease %s (code %d)", endpoint, code))
 	}
 	// 音源权限和下架信息交给 trackFromSong 处理，保留歌曲元数据。
 	if endpoint == api.SongUrlAPI && (code == 403 || code == 404 || code < 0) {
@@ -283,7 +283,7 @@ func (c *apiClient) CreateQRLoginKey() (string, error) {
 		return "", err
 	}
 	if result.Unikey == "" {
-		return "", fmt.Errorf("获取扫码登录 key 失败: %s", result.RawJson)
+		return "", fmt.Errorf("获取扫码登录 key 失败（code=%d）", result.Code)
 	}
 	return result.Unikey, nil
 }
@@ -312,7 +312,7 @@ func (c *apiClient) CheckQRLogin(key string) (status int, nickname, musicU strin
 		}
 		return qrSuccess, result.Nickname, musicU, nil
 	}
-	return 0, "", "", fmt.Errorf("扫码登录返回未知状态 %d: %s", result.Code, result.Message)
+	return 0, "", "", fmt.Errorf("扫码登录返回未知状态 %d", result.Code)
 }
 
 func extractMUSICU(header http.Header) string {

@@ -30,6 +30,16 @@ func jsonResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestQRLoginErrorOmitsResponse(t *testing.T) {
+	setTestClient(t, func(*http.Request) (*http.Response, error) {
+		return jsonResponse(`{"code":503,"message":"hidden"}`), nil
+	})
+	_, err := client.CreateQRLoginKey()
+	if err == nil || strings.Contains(err.Error(), "hidden") || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("login error: %v", err)
+	}
+}
+
 func TestMatch(t *testing.T) {
 	setTestClient(t, func(r *http.Request) (*http.Response, error) {
 		t.Fatalf("unexpected request %s", r.URL)

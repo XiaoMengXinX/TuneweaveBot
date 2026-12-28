@@ -136,7 +136,7 @@ func songFromDetail(ref pluginsdk.Ref, detail types.SongsDetailData, needCover b
 	if len(detail.Songs) != 0 {
 		song = detail.Songs[0]
 	} else if programID == 0 {
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "song "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "未找到歌曲")
 	}
 	if programID == 0 || (song.Name != "" && song.Dt != 0 && song.Al.Name != "" &&
 		hasArtistNames(song.Ar) && (!needCover || song.Al.PicUrl != "")) {
@@ -209,7 +209,7 @@ func metadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
 	}
 	musicID := positiveID(ref.ID)
 	if musicID == 0 {
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "歌曲 ID 无效")
 	}
 	detail, err := client.SongDetail(musicID)
 	if err != nil {
@@ -226,7 +226,7 @@ func metadata(ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
 func resolve(ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	musicID := positiveID(ref.ID)
 	if musicID == 0 {
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "歌曲 ID 无效")
 	}
 	detail, urlData, err := client.SongDetailAndURL(musicID)
 	if err != nil {
@@ -329,7 +329,7 @@ func lyrics(ref pluginsdk.Ref) (*pluginsdk.Lyric, error) {
 	}
 	musicID := positiveID(ref.ID)
 	if musicID == 0 {
-		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid song id "+ref.ID)
+		return nil, pluginsdk.Fail(pluginsdk.CodeNotFound, "歌曲 ID 无效")
 	}
 	lyric, detail, err := client.LyricAndDetail(musicID)
 	if err != nil {
