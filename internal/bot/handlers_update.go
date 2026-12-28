@@ -63,6 +63,9 @@ func (a *App) checkUpdates(ctx context.Context) updateCheck {
 	if botErr != nil {
 		c.err = errors.Join(c.err, fmt.Errorf("TuneweaveBot: %w", botErr))
 	}
+	if c.err != nil {
+		a.log.WithContext(ctx).Warnf("检查更新失败：%v", c.err)
+	}
 	return c
 }
 
@@ -118,9 +121,6 @@ func (a *App) installBotUpdate(ctx context.Context, release *selfupdate.Release,
 
 func (a *App) notifyUpdates(ctx context.Context) {
 	c := a.checkUpdates(ctx)
-	if c.err != nil {
-		a.log.WithContext(ctx).Warnf("检查更新失败: %v", c.err)
-	}
 	if !c.available() {
 		return
 	}
@@ -151,7 +151,7 @@ func (a *App) handleCheckUpdate(ctx context.Context, tg *tgb.Bot, update *models
 	case c.available():
 		text, markup = a.offerUpdates(c)
 	case c.err != nil:
-		text = render.UpdateCheckFailed(c.err.Error())
+		text = render.UpdateCheckFailed("请查看日志后重试")
 	case c.checked == 0:
 		text = render.NoUpdatablePlugins
 	default:
@@ -186,7 +186,7 @@ func (a *App) offerUpdates(c updateCheck) (string, models.InlineKeyboardMarkup) 
 	}
 	var errText string
 	if c.err != nil {
-		errText = c.err.Error()
+		errText = "请查看日志后重试"
 	}
 	return render.UpdatesAvailable(lines, updateOfferValidFor, errText), markup
 }
@@ -266,7 +266,11 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 	var updated, failed []string
 	for _, r := range results {
 		if r.err != nil {
-			failed = append(failed, render.PluginUpdateFailedLine(a.pluginDisplayName(r.name), r.name, r.err.Error()))
+			reason := "请查看日志后重试"
+			if errors.Is(r.err, plugin.ErrUpToDate) {
+				reason = "已是最新版本"
+			}
+			failed = append(failed, render.PluginUpdateFailedLine(a.pluginDisplayName(r.name), r.name, reason))
 			continue
 		}
 		updated = append(updated, render.PluginUpdateLine(r.update.DisplayName, r.update.Name,

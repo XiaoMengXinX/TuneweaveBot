@@ -135,11 +135,12 @@ func TestBotUpdateWithoutPlugins(t *testing.T) {
 func TestSeparateBotAndPluginOffers(t *testing.T) {
 	a := &App{updateOffers: map[string]updateOffer{}, build: BuildInfo{VersionName: "v1.0.0"}}
 	check := updateCheck{
+		err:     fmt.Errorf("dial tcp private:443"),
 		bot:     &selfupdate.Release{Version: "v1.1.0"},
 		plugins: []plugin.Update{{Name: "netease", DisplayName: "网易云音乐"}},
 	}
 	text, markup := a.offerUpdates(check)
-	if !strings.Contains(text, "网易云音乐") || !strings.Contains(text, "v1.1.0") || len(markup.InlineKeyboard) != 2 {
+	if strings.Contains(text, "private") || !strings.Contains(text, "网易云音乐") || !strings.Contains(text, "v1.1.0") || len(markup.InlineKeyboard) != 2 {
 		t.Fatalf("更新通知 = %q", text)
 	}
 	for _, row := range markup.InlineKeyboard {
