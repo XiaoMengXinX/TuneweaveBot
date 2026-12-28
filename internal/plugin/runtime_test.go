@@ -9,9 +9,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
+	"time"
 
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
@@ -64,7 +69,7 @@ func TestHTTPRequestErrorOmitsURL(t *testing.T) {
 	var logs bytes.Buffer
 	s.log.SetOutput(&logs)
 	_, err := s.httpRequest(context.Background(), hostHTTPRequest{Method: "GET", URL: "http://127.0.0.1:1/path?secret=1"}, nil)
-	if !strings.Contains(logs.String(), "plugin=demo") || !strings.Contains(logs.String(), "HTTP GET 127.0.0.1:1") || strings.Contains(logs.String(), "/path") || strings.Contains(logs.String(), "secret") {
+	if !strings.Contains(logs.String(), "plugin=demo") || !strings.Contains(logs.String(), "GET 127.0.0.1:1") || strings.Contains(logs.String(), "/path") || strings.Contains(logs.String(), "secret") {
 		t.Errorf("request log: %s", &logs)
 	}
 	if err == nil {
@@ -209,7 +214,9 @@ func TestHTTPTruncatedBodyLog(t *testing.T) {
 	s.log.SetLevel(logrus.DebugLevel)
 	ctx := logging.WithRequest(t.Context(), "webapp")
 	s.logf(ctx, "info", "begin")
-	resp, err := s.httpRequest(ctx, hostHTTPRequest{URL: srv.URL + "/private?sig=secret"}, nil)
+	resp, err := s.httpRequest(ctx, hostHTTPRequest{
+		URL: srv.URL + "/private?sig=secret", TimeoutMS: 6000, Headers: http.Header{"Range": {"bytes=0-8"}},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +230,7 @@ func TestHTTPTruncatedBodyLog(t *testing.T) {
 		t.Fatalf("tail error = %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		t.Fatalf("log lines: %q", lines)
 	}
 	var id string
@@ -234,13 +241,82 @@ func TestHTTPTruncatedBodyLog(t *testing.T) {
 		}
 		id = fields[2]
 	}
-	for _, part := range []string{"HTTP GET 127.0.0.1", "206", "已读 3 字节", "Content-Length=9", "unexpected EOF"} {
+	for _, part := range []string{"GET 127.0.0.1", "读取响应体失败：unexpected EOF (HTTP 206, 3/9B",
+		"预算 6s", "剩余", "Range=bytes=0-8", "对端 127.0.0.1:", "新建", "HTTP/1.1 响应头", "开始读取", "正文首字节"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %q in %s", part, &logs)
 		}
 	}
+	if !strings.Contains(lines[2], " | WRN | ") || strings.Contains(lines[2], "对端") ||
+		!strings.Contains(lines[3], " | DBG | ") || !strings.Contains(lines[3], "Range=") {
+		t.Fatalf("log levels: %q", lines)
+	}
 	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "secret") || strings.Count(logs.String(), "unexpected EOF") != 1 {
 		t.Errorf("unexpected log: %s", &logs)
+	}
+}
+
+func TestHTTPEmptyBodyFailureLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Length", "42")
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	s := &instanceState{plugin: "demo", allowedHosts: []string{"127.0.0.1"}, httpClient: srv.Client(), log: logrus.New()}
+	s.log.SetOutput(&logs)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, path := range []string{"/", "/private"} {
+		resp, err := s.httpRequest(ctx, hostHTTPRequest{URL: srv.URL + path, TimeoutMS: 6000}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.readStream(ctx, resp.Stream, make([]byte, 42))
+		if path == "/" && (err != nil || logs.Len() != 0) {
+			t.Fatalf("successful request: %v %s", err, &logs)
+		}
+		if path != "/" && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("empty body: %v", err)
+		}
+	}
+	line := logs.String()
+	if strings.Contains(line, "对端") || strings.Contains(line, "响应头") || !strings.Contains(line, "0/42B") ||
+		strings.Contains(line, "预算") || !strings.Contains(line, "unexpected EOF") || strings.Contains(line, "private") {
+		t.Fatalf("failure log: %s", line)
+	}
+}
+
+func TestHTTPReadErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		optIn bool
+		code  int32
+	}{
+		{context.DeadlineExceeded, false, -1},
+		{context.DeadlineExceeded, true, -2},
+		{context.Canceled, true, -3},
+		{io.ErrUnexpectedEOF, true, -4},
+		{syscall.ECONNRESET, true, -5},
+		{errors.New("private"), true, -1},
+	} {
+		var logs bytes.Buffer
+		s := &instanceState{log: logrus.New(), streams: map[uint32]*httpStream{
+			1: {body: io.NopCloser(iotest.ErrReader(tc.err)), cancel: func() {}, method: "GET", host: "cdn.example.com", status: 206, length: 42,
+				diag: &httpDiagnostics{start: time.Now()}, readErrorCodes: tc.optIn},
+		}}
+		s.log.SetOutput(&logs)
+		if got := s.readResult(t.Context(), 1, make([]byte, 42)); got != tc.code {
+			t.Errorf("%v (opt-in %t): got %d, want %d", tc.err, tc.optIn, got, tc.code)
+		}
+		if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "预算") ||
+			(tc.err == context.DeadlineExceeded && !strings.Contains(logs.String(), "读取响应体失败：context deadline exceeded (HTTP 206, 0/42B")) {
+			t.Errorf("unexpected warning: %s", &logs)
+		}
 	}
 }
 
@@ -291,12 +367,44 @@ func TestHTTPFailureLogPrivacy(t *testing.T) {
 	if _, err := s.dispatch(t.Context(), "media.probe", []byte(`{"url":"https://127.0.0.1/private?sig=secret"}`), nil); err == nil {
 		t.Fatal("expected media probe rejection")
 	}
-	for _, part := range []string{"plugin=demo", "HTTP GET 127.0.0.1", "→ 403", "media.download GET 127.0.0.1", "返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
+	for _, part := range []string{"plugin=demo", "GET 127.0.0.1", "返回 HTTP 403", "下载返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %q in %s", part, &logs)
 		}
 	}
 	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), "secret") {
 		t.Errorf("leaked URL: %s", &logs)
+	}
+}
+
+func TestPluginQueueTimeoutLog(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		override, parent, want time.Duration
+	}{
+		{"global", 0, time.Minute, 30 * time.Second},
+		{"longer", 45 * time.Second, time.Minute, 45 * time.Second},
+		{"shorter", 10 * time.Second, time.Minute, 10 * time.Second},
+		{"parent", 45 * time.Second, 2 * time.Second, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				r := &Runtime{cfg: RuntimeConfig{CallTimeout: 30 * time.Second}, log: logrus.New(), tasks: semaphore.NewWeighted(1)}
+				r.log.SetOutput(&logs)
+				if !r.tasks.TryAcquire(1) {
+					t.Fatal("reserve slot")
+				}
+				p := &Plugin{runtime: r, manifest: Manifest{Name: "demo"}, timeout: tc.override}
+				ctx, cancel := context.WithTimeout(t.Context(), tc.parent)
+				defer cancel()
+				start := time.Now()
+				err := p.call(ctx, "provider.resolve", nil, nil, nil)
+				if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != tc.want ||
+					!strings.Contains(logs.String(), "provider.resolve 排队超时：context deadline exceeded ("+tc.want.String()+")") || strings.Contains(logs.String(), "预算") {
+					t.Fatalf("queue timeout: %v, %s", err, &logs)
+				}
+			})
+		})
 	}
 }

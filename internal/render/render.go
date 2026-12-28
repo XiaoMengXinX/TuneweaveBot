@@ -25,7 +25,6 @@ const (
 	GetLrcFailed     = "获取歌词失败, 歌曲可能不存在或为纯音乐"
 	LrcNoProgram     = "电台节目不支持获取歌词"
 	GetURLFailed     = "获取歌曲下载链接失败"
-	NoAudioLog       = "歌曲无可用音源"
 	FetchInfo        = "正在获取歌曲信息..."
 	FetchInfoFailed  = "获取歌曲信息失败"
 	WaitForDown      = "等待下载中..."

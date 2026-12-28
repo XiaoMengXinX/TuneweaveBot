@@ -82,7 +82,7 @@ func (p *Plugin) importCredential(ctx context.Context, tx *store.Store) error {
 	if credential == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	for range cap(p.pool) {
 		inst := <-p.pool
@@ -117,7 +117,7 @@ func (a *AuthAdapter) Logout(ctx context.Context) error {
 	if len(keys) == 0 {
 		return errors.New("插件未声明登录凭据")
 	}
-	ctx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	if err := p.calls.Acquire(ctx, exclusive); err != nil {
 		return err

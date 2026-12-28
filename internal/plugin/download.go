@@ -27,15 +27,15 @@ type progressCtxKey struct{}
 
 // WithDownloadProgress 把进度回调挂到 ctx 上，media.download 执行期间约每 500ms
 // 同步调用一次，节流由调用方负责。
-func WithDownloadProgress(ctx context.Context, fn func(DownloadProgress)) context.Context {
+func WithDownloadProgress(ctx context.Context, fn func(context.Context, DownloadProgress)) context.Context {
 	if fn == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, progressCtxKey{}, fn)
 }
 
-func downloadProgressFrom(ctx context.Context) func(DownloadProgress) {
-	fn, _ := ctx.Value(progressCtxKey{}).(func(DownloadProgress))
+func downloadProgressFrom(ctx context.Context) func(context.Context, DownloadProgress) {
+	fn, _ := ctx.Value(progressCtxKey{}).(func(context.Context, DownloadProgress))
 	return fn
 }
 
@@ -64,7 +64,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	progress := downloadProgressFrom(ctx)
 	onProgress := func(p fetch.Progress) {
 		if progress != nil {
-			progress(DownloadProgress{
+			progress(ctx, DownloadProgress{
 				Written: p.Written,
 				Total:   p.Total,
 				Speed:   p.Speed,
@@ -81,7 +81,11 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 		Headers:  in.Headers,
 		Policy:   fetch.Policy{ForceMultiThread: true},
 		OnHTTPError: func(host string, status int, ranged bool) {
-			s.logger(ctx).Warnf("media.download GET %s 返回 HTTP %d，分片=%t", host, status, ranged)
+			action := "下载"
+			if ranged {
+				action = "分片下载"
+			}
+			s.logger(ctx).Warnf("GET %s %s返回 HTTP %d", host, action, status)
 		},
 	}
 	if err := s.downloader.DownloadMusic(ctx, req, onProgress); err != nil {
@@ -95,7 +99,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if err != nil {
 		return nil, err
 	}
-	s.logger(ctx).Debugf("media.download GET %s 完成，%d 字节，耗时 %s", u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
+	s.logger(ctx).Debugf("GET %s 下载完成，%d 字节 (%s)", u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
 	return &mediaDownloadResponse{
 		Path: ScratchMount + "/" + fileName,
 		Size: info.Size(),

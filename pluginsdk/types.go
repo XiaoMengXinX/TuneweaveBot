@@ -196,7 +196,7 @@ type Resources struct {
 }
 
 // ConfigField 声明 [plugins.<name>] 段的一个配置项，宿主据此生成和补全配置。
-// enabled、instances、proxy 由宿主解释，不能用作 Key。
+// enabled、auth_check、auth_notify、instances、call_timeout、memory_mb、proxy、github_token 由宿主解释，不能用作 Key。
 type ConfigField struct {
 	Key     string `json:"key"`
 	Type    string `json:"type"` // string | int | bool

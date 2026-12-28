@@ -31,6 +31,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
@@ -75,14 +76,14 @@ func (c RuntimeConfig) withDefaults() RuntimeConfig {
 }
 
 type Runtime struct {
-	cfg        RuntimeConfig
-	states     sync.Map // module name -> *instanceState
-	store      *store.Store
-	log        *logrus.Logger
-	httpClient *http.Client
-	downloader *fetch.Downloader // media.download 用，落盘到 ScratchDir
-	seq        atomic.Uint64
-	tasks      *semaphore.Weighted // 限制重任务的临时实例数
+	cfg            RuntimeConfig
+	states         sync.Map // module name -> *instanceState
+	store          *store.Store
+	log            *logrus.Logger
+	httpClient     *http.Client
+	maxCallTimeout time.Duration // 所有插件共用 scratch 目录，清理时按最长调用计算
+	seq            atomic.Uint64
+	tasks          *semaphore.Weighted // 限制重任务的临时实例数
 }
 
 func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *logrus.Logger, httpClient *http.Client) (*Runtime, error) {
@@ -100,12 +101,12 @@ func NewRuntime(ctx context.Context, cfg RuntimeConfig, st *store.Store, log *lo
 		}
 	}
 	return &Runtime{
-		cfg:        cfg,
-		store:      st,
-		log:        log,
-		httpClient: pluginHTTPClient(httpClient, cfg.AllowPrivateNetworks),
-		downloader: fetch.New(cfg.ScratchDir, cfg.CallTimeout, 1, cfg.AllowPrivateNetworks),
-		tasks:      semaphore.NewWeighted(int64(cfg.MaxTasks)),
+		cfg:            cfg,
+		store:          st,
+		log:            log,
+		httpClient:     pluginHTTPClient(httpClient, cfg.AllowPrivateNetworks),
+		maxCallTimeout: cfg.CallTimeout,
+		tasks:          semaphore.NewWeighted(int64(cfg.MaxTasks)),
 	}, nil
 }
 
@@ -190,12 +191,12 @@ type instance struct {
 
 // discard 永久丢弃一个实例：清掉未完成的媒体写入与 HTTP 响应体、关闭模块、移除状态。
 // 超时/崩溃的实例来不及删除自己在 scratch 下建的临时文件，这里顺带清理过期文件；
-// 任何调用都不会超过 CallTimeout，早于两倍超时的文件必然已无人使用。
+// 多个插件共享此目录，保留最长调用时限两倍以内的文件。
 func (r *Runtime) discard(ctx context.Context, inst *instance) {
 	inst.state.endCall()
 	_ = inst.module.Close(ctx)
 	r.states.Delete(inst.name)
-	sweepStale(r.cfg.ScratchDir, 2*r.cfg.CallTimeout)
+	sweepStale(r.cfg.ScratchDir, 2*min(r.maxCallTimeout, math.MaxInt64/2))
 }
 
 func resetDir(dir string) error {
@@ -220,7 +221,11 @@ func sweepStale(dir string, olderThan time.Duration) {
 
 // call 执行一次插件动作，blob 是随请求传给插件的原始字节（如识曲音频）。
 func (i *instance) call(ctx context.Context, action string, payload any, blob []byte, out any) error {
-	input, err := json.Marshal(envelope{ABI: ABI, Action: action, Payload: payload, KVBatch: true, MediaProbe: len(i.state.mediaProbeHosts) > 0})
+	req := envelope{RedactLogs: true, ABI: ABI, Action: action, Payload: payload, KVBatch: true, MediaProbe: len(i.state.mediaProbeHosts) > 0}
+	if deadline, ok := ctx.Deadline(); ok {
+		req.DeadlineMS = deadline.UnixMilli()
+	}
+	input, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
@@ -300,8 +305,9 @@ type Plugin struct {
 	cache        wazero.CompilationCache // 未配置编译缓存目录时为 nil
 	cacheKey     string                  // 编译缓存的子目录名，由 wasm 内容决定
 	memory       memoryAllocator
-	memoryMB     int    // 单个实例的内存上限
-	recycleAt    uint64 // 常驻实例的内存超过这个字节数时换成新实例
+	timeout      time.Duration // 0 表示沿用全局超时
+	memoryMB     int           // 单个实例的内存上限
+	recycleAt    uint64        // 常驻实例的内存超过这个字节数时换成新实例
 	config       json.RawMessage
 	legacy       []json.RawMessage // 仅在启动期间保存旧配置中待导入的凭据
 	httpClient   *http.Client      // http.request 用，设置了插件代理时与 Runtime 的不同
@@ -323,7 +329,7 @@ func (r *Runtime) loadPlugin(ctx context.Context, wasmPath string, settings Sett
 	if err != nil {
 		return nil, err
 	}
-	p := &Plugin{runtime: r, path: wasmPath, httpClient: r.httpClient, memoryMB: settings.MemoryMB}
+	p := &Plugin{runtime: r, path: wasmPath, httpClient: r.httpClient, memoryMB: settings.MemoryMB, timeout: settings.CallTimeout}
 	if p.memoryMB == 0 {
 		p.memoryMB = r.cfg.MemoryMB
 	}
@@ -477,13 +483,20 @@ func instanceCount(configured, manifestWant int) int {
 	return count
 }
 
+func (p *Plugin) callTimeout() time.Duration {
+	if p.timeout > 0 {
+		return p.timeout
+	}
+	return p.runtime.cfg.CallTimeout
+}
+
 // probe 实例化一个探测实例并读取、校验 manifest；失败时探测实例已销毁。
 // 探测阶段禁止 HTTP（空白名单）并加超时，防止插件卡住启动。
 func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*instance, Manifest, error) {
 	if err := checkExports(p.compiled); err != nil {
 		return nil, Manifest{}, err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	inst, err := r.instantiate(probeCtx, p, nameHint, []string{})
 	if err != nil {
@@ -502,8 +515,8 @@ func (r *Runtime) probe(ctx context.Context, p *Plugin, nameHint string) (*insta
 }
 
 // inspect 编译 wasm 并读取其 manifest，用于替换前校验，不保留任何实例。
-func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string) (Manifest, error) {
-	p := &Plugin{runtime: r, memoryMB: r.cfg.MemoryMB}
+func (r *Runtime) inspect(ctx context.Context, wasm []byte, nameHint string, timeout time.Duration) (Manifest, error) {
+	p := &Plugin{runtime: r, memoryMB: r.cfg.MemoryMB, timeout: timeout}
 	if err := p.compileModule(ctx, wasm, nil); err != nil {
 		return Manifest{}, fmt.Errorf("编译插件失败: %w", err)
 	}
@@ -529,7 +542,7 @@ func (r *Runtime) instantiate(ctx context.Context, p *Plugin, pluginName string,
 		mediaCapable:    p.mediaCapable,
 		mediaDir:        r.cfg.MediaDir,
 		scratchDir:      r.cfg.ScratchDir,
-		downloader:      r.downloader,
+		downloader:      fetch.New(r.cfg.ScratchDir, p.callTimeout(), 1, r.cfg.AllowPrivateNetworks),
 	}
 	if p.manifest.Name != "" {
 		state.kv = r.store
@@ -576,7 +589,7 @@ func (p *Plugin) initInstance(ctx context.Context, inst *instance) error {
 		}
 		credential = string(value)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	if err := inst.call(callCtx, "init", map[string]string{"credential": credential}, nil, nil); err != nil {
 		return fmt.Errorf("初始化插件 %s 失败: %w", inst.state.plugin, err)
@@ -586,7 +599,7 @@ func (p *Plugin) initInstance(ctx context.Context, inst *instance) error {
 
 func (p *Plugin) newInstance(ctx context.Context) (*instance, error) {
 	r := p.runtime
-	ctx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	inst, err := r.instantiate(ctx, p, p.manifest.Name, p.allowedHosts)
 	if err != nil {
@@ -618,10 +631,21 @@ func (p *Plugin) acquire(ctx context.Context) (*instance, error) {
 // call 执行一次插件动作，超时/崩溃的实例会被替换。
 func (p *Plugin) call(ctx context.Context, action string, payload any, blob []byte, out any) (err error) {
 	start := time.Now()
-	defer func() { p.logCall(ctx, action, time.Since(start), err) }()
 	r := p.runtime
-	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
+	phase := "排队"
+	defer func() {
+		elapsed := time.Since(start).Round(time.Millisecond)
+		if errors.Is(err, context.DeadlineExceeded) {
+			deadline, _ := callCtx.Deadline()
+			entry := r.log.WithContext(ctx).WithField("plugin", p.manifest.Name)
+			entry.Warnf("%s %s超时：%v (%s)", action, phase, callCtx.Err(), elapsed)
+			entry.Debugf("%s 调用预算 %s", action, max(0, deadline.Sub(start)).Round(time.Millisecond))
+			return
+		}
+		p.logCall(ctx, action, elapsed, err)
+	}()
 	heavy := heavyActions[action]
 	if heavy {
 		if err := r.tasks.Acquire(callCtx, 1); err != nil {
@@ -637,6 +661,7 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 		return errors.New("插件已关闭")
 	}
 
+	phase = "获取实例"
 	var inst *instance
 	if heavy {
 		inst, err = p.newInstance(callCtx)
@@ -646,6 +671,7 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 	if err != nil {
 		return err
 	}
+	phase = "执行"
 	err = inst.call(callCtx, action, payload, blob, out)
 	pe, businessError := errors.AsType[*pluginError](err)
 	switch {
@@ -659,6 +685,11 @@ func (p *Plugin) call(ctx context.Context, action string, payload any, blob []by
 		p.recycle(callCtx, inst)
 	}
 	if businessError {
+		pe.Message = logging.Field(pe.Message)
+		// 音源和歌曲 ID 由点歌处理器记录，保留解析器返回的错误原文。
+		if action == "provider.resolve" && pe.Code == "internal" {
+			return errors.New(pe.Message)
+		}
 		return mapError(pe)
 	}
 	return err
@@ -693,10 +724,10 @@ func (p *Plugin) logCall(ctx context.Context, action string, d time.Duration, er
 	}
 	entry := p.runtime.log.WithContext(ctx).WithField("plugin", p.manifest.Name)
 	if err != nil {
-		entry.Debugf("调用 %s（%s）失败，耗时 %s: %v", action, kind, d.Round(time.Millisecond), err)
+		entry.Debugf("调用 %s（%s）失败：%v (%s)", action, kind, err, d.Round(time.Millisecond))
 		return
 	}
-	entry.Debugf("调用 %s（%s）完成，耗时 %s", action, kind, d.Round(time.Millisecond))
+	entry.Debugf("调用 %s（%s）完成 (%s)", action, kind, d.Round(time.Millisecond))
 }
 
 // heavyActions 是耗时长、内存峰值高的动作，在临时实例中执行。
@@ -707,7 +738,7 @@ var heavyActions = map[string]bool{
 
 // broadcastCredential 独占插件，所有实例都接受新凭据后才供后续 init 使用。
 func (p *Plugin) broadcastCredential(ctx context.Context, credential string) error {
-	ctx, cancel := context.WithTimeout(ctx, p.runtime.cfg.CallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.callTimeout())
 	defer cancel()
 	if err := p.calls.Acquire(ctx, exclusive); err != nil {
 		return err

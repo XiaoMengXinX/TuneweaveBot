@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	tgb "github.com/go-telegram/bot"
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm/logger"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
@@ -187,7 +190,7 @@ func TestMusicRefreshOnForbidden(t *testing.T) {
 			setTestProvider(t, a, p)
 			a.auth.SetAvailable(p.Name(), true)
 			ref := provider.Ref{Provider: p.Name(), ID: "1", ResolveData: "original"}
-			song, _, err := a.downloadOnce(t.Context(), ref, ref, musicDelivery{chatID: 1, status: func(string) error { return nil }})
+			song, _, err := a.downloadOnce(t.Context(), ref, ref, musicDelivery{chatID: 1, status: func(context.Context, string) error { return nil }})
 			if tc.statuses[len(tc.statuses)-1] == http.StatusOK {
 				if err != nil || song.SongName != "fresh" || song.FileID != "uploaded" || uploads.Load() != 1 {
 					t.Fatalf("refresh: %v, song=%s, uploads=%d", err, song.SongName, uploads.Load())
@@ -226,6 +229,9 @@ func TestOversizeBeforeDownload(t *testing.T) {
 func TestShareRateLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newTestApp(nil)
+		var buf bytes.Buffer
+		a.log.SetOutput(&buf)
+		a.log.SetLevel(logrus.ErrorLevel)
 		var err error
 		a.store, err = store.Open(filepath.Join(t.TempDir(), "cache.db"), logger.Discard)
 		if err != nil {
@@ -247,7 +253,8 @@ func TestShareRateLimit(t *testing.T) {
 		ref := provider.Ref{Provider: p.Name(), ID: "1"}
 		request := func() {
 			var last string
-			_, _, err := a.ensureMusic(t.Context(), ref, ref, musicDelivery{status: func(msg string) error { last = msg; return nil }})
+			_, _, err := a.ensureMusic(t.Context(), ref, ref, musicDelivery{status: func(_ context.Context, msg string) error { last = msg; return nil }})
+			a.logMusicError(t.Context(), err)
 			if !errors.Is(err, provider.ErrRateLimited) || last != render.PlatformLimited {
 				t.Errorf("status=%q err=%v", last, err)
 			}
@@ -259,6 +266,9 @@ func TestShareRateLimit(t *testing.T) {
 		synctest.Wait()
 		close(release)
 		wg.Wait()
+		if strings.Count(buf.String(), "level=error") != 1 {
+			t.Errorf("expected one shared error: %s", &buf)
+		}
 		if resolves.Load() != 1 {
 			t.Fatalf("resolved %d times", resolves.Load())
 		}

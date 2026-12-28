@@ -393,7 +393,7 @@ func pluginConfig(cfg *config.Config, cacheDir string) plugin.Config {
 		host := cfg.Plugins.Settings[name]
 		settings := plugin.Settings{
 			Disabled: host.Disabled, Instances: host.Instances, MemoryMB: host.MemoryMB,
-			Proxy: host.Proxy, GitHubToken: host.GitHubToken,
+			CallTimeout: host.CallTimeout.D(), Proxy: host.Proxy, GitHubToken: host.GitHubToken,
 		}
 		if raw, err := json.Marshal(values); err == nil {
 			settings.Config = raw

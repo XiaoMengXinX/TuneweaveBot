@@ -166,3 +166,40 @@ github_token = "private-token"
 		t.Fatal("admin config should only report whether the token is set")
 	}
 }
+
+func TestPluginCallTimeoutConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(`[bot]
+token = "123456:ABC"
+[plugins]
+call_timeout = "30s"
+[plugins.01-kuwo]
+call_timeout = "45s"
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := pluginConfig(cfg, "")
+	s := pc.Plugins["01-kuwo"]
+	if pc.Runtime.CallTimeout != 30*time.Second || s.CallTimeout != 45*time.Second || strings.Contains(string(s.Config), "call_timeout") {
+		t.Fatalf("global %s, override %s, plugin config %s", pc.Runtime.CallTimeout, s.CallTimeout, s.Config)
+	}
+	a := &App{cfg: cfg, plugins: &plugin.Manager{}}
+	page, err := a.apiConfig(nil, webapp.User{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range page.(map[string]any)["sections"].([]configSection) {
+		if section.Name == "plugins.01-kuwo" {
+			for _, item := range section.Items {
+				if item.Key == "call_timeout" && item.Value == "45s" && !item.Secret {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("plugin timeout missing from admin config")
+}

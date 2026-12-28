@@ -1,13 +1,43 @@
 package pluginsdk
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
+
+// LogCause 保留宿主脱敏后的 HTTP 错误。旧宿主仅识别固定原因。
+func (e *Error) LogCause() error {
+	switch strings.ToLower(e.Message) {
+	case "context deadline exceeded":
+		return context.DeadlineExceeded
+	case "context canceled":
+		return context.Canceled
+	case "unexpected eof":
+		return io.ErrUnexpectedEOF
+	case "eof":
+		return io.EOF
+	case "connection reset by peer", "connection refused", "connection timed out",
+		"broken pipe", "network is unreachable", "no route to host", "i/o timeout",
+		"no such host", "dns timeout", "dns lookup failed", "stopped after 10 redirects",
+		"x509: certificate signed by unknown authority", "x509: certificate hostname mismatch",
+		"x509: certificate has expired or is not yet valid", "tls certificate verification failed",
+		"http 206 响应的 content-range 或 content-length 与请求不符", "server ignored range request",
+		"permission denied", "no space left on device", "database is locked":
+		return errors.New(e.Message)
+	}
+	if e.LogSafe {
+		return errors.New(e.Message)
+	}
+	return nil
+}
 
 // NewHTTPClient 返回经宿主发出请求的 http.Client，可直接交给依赖 net/http 的
 // 第三方库。宿主统一应用代理，只放行 Manifest.HTTPAllowedHosts 中的主机，并拒绝
@@ -39,11 +69,12 @@ func (hostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	in := struct {
-		Method    string      `json:"method"`
-		URL       string      `json:"url"`
-		Headers   http.Header `json:"headers,omitempty"`
-		TimeoutMS int64       `json:"timeout_ms,omitempty"`
-	}{Method: req.Method, URL: req.URL.String(), Headers: req.Header}
+		Method         string      `json:"method"`
+		URL            string      `json:"url"`
+		Headers        http.Header `json:"headers,omitempty"`
+		TimeoutMS      int64       `json:"timeout_ms,omitempty"`
+		ReadErrorCodes bool        `json:"read_error_codes"`
+	}{Method: req.Method, URL: req.URL.String(), Headers: req.Header, ReadErrorCodes: true}
 	if deadline, ok := req.Context().Deadline(); ok {
 		in.TimeoutMS = max(time.Until(deadline).Milliseconds(), 1)
 	}
@@ -98,4 +129,20 @@ func (s *hostStream) Close() error {
 	}
 	s.done = true
 	return callHost("stream.close", map[string]uint32{"stream": s.id}, nil, nil)
+}
+
+// host.read 的负返回值。旧宿主及未分类的错误均返回 -1。
+func streamReadError(code int32) error {
+	switch code {
+	case -2:
+		return context.DeadlineExceeded
+	case -3:
+		return context.Canceled
+	case -4:
+		return io.ErrUnexpectedEOF
+	case -5:
+		return syscall.ECONNRESET
+	default:
+		return errors.New("pluginsdk: reading response body from host failed")
+	}
 }

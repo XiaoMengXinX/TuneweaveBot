@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
@@ -71,6 +72,21 @@ func register() {
 		},
 		Provider: demo{},
 	})
+}
+
+func TestCallDeadline(t *testing.T) {
+	host := plugintest.New(t)
+	var got time.Time
+	pluginsdk.Register(pluginsdk.Plugin{Init: func(c *pluginsdk.Context, _ string) error {
+		got, _ = c.Deadline()
+		return nil
+	}})
+	for _, deadline := range []time.Time{time.Now().Add(time.Minute).Truncate(time.Millisecond), {}} {
+		host.SetDeadline(deadline)
+		if err := host.Call("init", struct{}{}, nil, nil); err != nil || !got.Equal(deadline) {
+			t.Fatalf("deadline = %v, want %v, err = %v", got, deadline, err)
+		}
+	}
 }
 
 func TestManifestDerivesCapabilities(t *testing.T) {

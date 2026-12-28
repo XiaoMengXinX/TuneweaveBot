@@ -104,6 +104,10 @@ CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm \
 
 每个插件有一个常驻实例池，大小取 `[plugins.<name>] instances`（未设置时用
 `[plugins] instances`，默认 2），再以 manifest 的 `resources.instances` 为上限，最多 16。
+请求中的 `redact_logs: true` 表示宿主会统一脱敏日志。新版SDK连接旧宿主时会隐藏可能包含凭据的诊断消息。插件仍应避免输出完整请求、响应体或凭据。
+
+单次调用的超时取 `[plugins.<name>] call_timeout`，省略时沿用 `[plugins] call_timeout`（默认30秒）。超时从排队开始计算，包含实例初始化和执行时间。若上层请求更早到期，按更早的截止时间执行。
+
 单个实例的内存上限取 `[plugins.<name>] memory_mb`，未设置时用 `[plugins] memory_mb`（默认 128）。
 
 宿主按WASM内容、wazero版本和运行平台将编译结果保存在 `cache/plugin-compiled`，重启或重载时复用。该目录包含可执行代码，只允许宿主写入。每次成功加载后，宿主会清理wazero升级或插件更新、停用、移除后留下的旧缓存。缓存读写失败时，宿主记录警告并直接编译。
@@ -157,7 +161,7 @@ host.read(stream, bufPtr, bufCap) -> i32
 - `-2`：缓冲区不足；宿主从 `respPtr` 开始写入8字节的小端无符号长度。SDK将初始4 KiB缓冲区扩到所需大小，再用 `host.call` 调用 `host.take` 取走暂存的响应
 - `-1`：其他错误
 
-`host.read` 把一个 HTTP 响应体读进缓冲区：`> 0` 为读到的字节数，`0` 表示读完，`-1` 表示出错。
+`host.read` 把一个 HTTP 响应体读进缓冲区：`> 0` 为读到的字节数，`0` 表示读完，`-1` 表示出错。在 `http.request` 传入 `read_error_codes: true` 后，超时、取消、响应体截断和连接重置分别返回 `-2`、`-3`、`-4`、`-5`。旧宿主仍返回 `-1`。
 
 host 函数**不回调插件的 `alloc`**，缓冲区都由插件预先分配并传入。
 
@@ -290,7 +294,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 
 字段：`key`（`^[a-z0-9][a-z0-9_]*$`）、`type`（`string`/`int`/`bool`）、
 `default`（可选，类型须与 `type` 一致）、`comment`（可选注释）、`secret`
-（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`auth_check`、`auth_notify`、`instances`、`memory_mb`、`proxy`、`github_token` 由宿主
+（可选，true 时模板只写键名+空值，不写默认值）。`enabled`、`auth_check`、`auth_notify`、`instances`、`call_timeout`、`memory_mb`、`proxy`、`github_token` 由宿主
 解释，不能用作配置项的 `key`。宿主不校验配置项的业务语义，那是插件在 `Init` 里的事
 （例如音质枚举、降级逻辑）。插件用 `c.Config(&cfg)` 读取自己的配置段。
 
@@ -365,7 +369,8 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | 方法 | 说明 |
 | --- | --- |
 | `c.Log(level, message)` | level 为 `LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError`，宿主带上 `plugin=<name>` 字段 |
-| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`memory_mb`/`proxy`/`github_token`） |
+| `c.Deadline()` | 返回本次宿主调用的截止时间和是否设置。旧宿主未提供截止时间时，第二个返回值为 `false`。 |
+| `c.Config(&v)` | 把该插件的 `[plugins.<name>]` 段解码到 `v`（不含宿主解释的 `enabled`/`auth_check`/`auth_notify`/`instances`/`call_timeout`/`memory_mb`/`proxy`/`github_token`） |
 | `c.KVGet/KVSet/KVDelete/KVList` | 按插件隔离的 KV（SQLite），保存 cookie/token 等 |
 | `c.KVCompareAndSwapMany(changes)` | `c.CanBatchKV`为真时，原子比较并更新本插件的多个键。任一旧值不匹配则返回false并保留全部原值。`KVChange`的Old和Value用nil表示键不存在，空字节串表示键存在且值为空。 |
 | `c.KVCompareAndSwap(key, old, value)` | 当前值与 old 一致时原子更新，old 为 nil 时仅创建不存在的键。宿主须支持 `kv.cas` |

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
@@ -42,6 +43,7 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	LogSafe bool   `json:"log_safe,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -147,6 +149,8 @@ var registered *Plugin
 func Register(p Plugin) { registered = &p }
 
 type request struct {
+	RedactLogs bool            `json:"redact_logs,omitempty"`
+	DeadlineMS int64           `json:"deadline_ms,omitempty"`
 	KVBatch    bool            `json:"kv_batch,omitempty"`
 	MediaProbe bool            `json:"media_probe,omitempty"`
 	ABI        int             `json:"abi"`
@@ -164,14 +168,14 @@ func init() { hostlink.Handle = handle }
 
 // handle 处理一次宿主调用，input 是请求信封，blob 是随请求传递的原始字节。
 func handle(input, blob []byte) (out []byte) {
+	var req request
 	// 插件 panic 时也把错误返回给宿主
 	defer func() {
 		if r := recover(); r != nil {
-			out = failure("panic", fmt.Sprint(r))
+			out = failure("panic", (&Context{legacyLogs: !req.RedactLogs}).logMessage(fmt.Sprint(r)))
 		}
 	}()
 
-	var req request
 	if err := json.Unmarshal(input, &req); err != nil {
 		return failure(CodeInvalidRequest, err.Error())
 	}
@@ -181,16 +185,20 @@ func handle(input, blob []byte) (out []byte) {
 	if registered == nil {
 		return failure(CodeInternal, "plugin not registered")
 	}
-	data, err := registered.dispatch(&Context{CanProbeMedia: req.MediaProbe && len(registered.Manifest.MediaProbeHosts) != 0, CanBatchKV: req.KVBatch}, req.Action, req.Payload, blob)
+	ctx := &Context{legacyLogs: !req.RedactLogs, CanProbeMedia: req.MediaProbe && len(registered.Manifest.MediaProbeHosts) != 0, CanBatchKV: req.KVBatch}
+	if req.DeadlineMS != 0 {
+		ctx.deadline = time.UnixMilli(req.DeadlineMS)
+	}
+	data, err := registered.dispatch(ctx, req.Action, req.Payload, blob)
 	if err != nil {
 		if pluginErr, ok := errors.AsType[*Error](err); ok {
-			return failure(pluginErr.Code, pluginErr.Message)
+			return failure(pluginErr.Code, ctx.logMessage(pluginErr.Message))
 		}
-		return failure(CodeInternal, err.Error())
+		return failure(CodeInternal, ctx.logMessage(err.Error()))
 	}
 	out, err = json.Marshal(response{OK: true, Data: data})
 	if err != nil {
-		return failure(CodeInternal, err.Error())
+		return failure(CodeInternal, ctx.logMessage(err.Error()))
 	}
 	return out
 }

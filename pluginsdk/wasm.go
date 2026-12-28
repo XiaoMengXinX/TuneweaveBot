@@ -4,7 +4,6 @@ package pluginsdk
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"unsafe"
 
@@ -57,8 +56,6 @@ type wasmHost struct{}
 // respCap 是宿主响应的初始缓冲区大小，够用于绝大多数响应。
 const respCap = 4 << 10
 
-var errStreamRead = errors.New("pluginsdk: reading response body from host failed")
-
 func (wasmHost) Call(name string, req, blob []byte) ([]byte, error) {
 	resp := make([]byte, respCap)
 	n := call(name, req, blob, resp)
@@ -85,7 +82,7 @@ func call(name string, req, blob, resp []byte) int64 {
 func (wasmHost) Read(stream uint32, p []byte) (int, error) {
 	n := hostRead(stream, unsafe.Pointer(unsafe.SliceData(p)), uint32(len(p)))
 	if n < 0 {
-		return 0, errStreamRead
+		return 0, streamReadError(n)
 	}
 	return int(n), nil
 }

@@ -65,7 +65,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 		songInfo, _, err = a.ensureMusic(ctx, canonical, canonical, musicDelivery{
 			origin: messageOrigin(m, sourceGuest),
 			chatID: chatID,
-			status: func(string) error { return nil },
+			status: func(context.Context, string) error { return nil },
 		})
 		if err != nil {
 			a.logMusicError(ctx, err)

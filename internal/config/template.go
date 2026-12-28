@@ -35,7 +35,7 @@ func GenerateTemplate(schemas []plugin.PluginConfigSchema) []byte {
 	fmt.Fprintf(&b, "dir = %s                       # 插件目录，支持 .wasm 与 .wasm.gz，不存在时自动创建；构建产物在 dist/plugins\n", strconv.Quote(d.Plugins.Dir))
 	b.WriteString("default = \"\"                             # 默认音源，/music、/search 未指定平台时使用；留空自动选择第一个已启用的音源，也可在面板的“插件管理”页设置\n")
 	fmt.Fprintf(&b, "instances = %d                           # 每个插件常驻的实例数，处理搜索/匹配等轻量调用；可在 [plugins.<name>] 中用 instances 单独覆盖\n", d.Plugins.Instances)
-	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时\n", tomlDuration(d.Plugins.CallTimeout))
+	fmt.Fprintf(&b, "call_timeout = %s                    # 单次插件调用超时，可在 [plugins.<name>] 中用 call_timeout 单独覆盖\n", tomlDuration(d.Plugins.CallTimeout))
 	fmt.Fprintf(&b, "memory_mb = %d                         # 单个插件实例内存上限；可在 [plugins.<name>] 中用 memory_mb 单独覆盖\n", d.Plugins.MemoryMB)
 	fmt.Fprintf(&b, "http_max_bytes = %d              # 插件单次 HTTP 响应大小上限\n", d.Plugins.HTTPMaxBytes)
 	b.WriteString("allow_private_networks = false          # 是否允许插件访问/下载私网地址（默认拒绝，防止 SSRF）\n")

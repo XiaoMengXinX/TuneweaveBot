@@ -8,16 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
@@ -97,13 +100,18 @@ func (r *Runtime) hostCall(ctx context.Context, m api.Module, namePtr, nameLen, 
 
 	data, err := state.dispatch(ctx, name, reqBytes, blob)
 	if err != nil {
-		data, _ = json.Marshal(response{Error: &pluginError{Code: "internal", Message: err.Error()}})
+		pe := &pluginError{Code: "internal", Message: err.Error()}
+		if name == "http.request" || name == "media.probe" {
+			pe.Message = logging.Field(pe.Message)
+			pe.LogSafe = true
+		}
+		data, _ = json.Marshal(response{Error: pe})
 	}
 	return writeResponse(m, state, respPtr, respCap, data)
 }
 
 // hostRead 是导入到插件的 host.read 实现：把流中的字节直接读进插件内存，
-// 返回读到的字节数，0 表示流结束，-1 表示出错。
+// 返回读到的字节数，0 表示流结束，负数表示出错。
 func (r *Runtime) hostRead(ctx context.Context, m api.Module, stream, bufPtr, bufCap uint32) int32 {
 	rawState, ok := r.states.Load(m.Name())
 	if !ok {
@@ -114,11 +122,29 @@ func (r *Runtime) hostRead(ctx context.Context, m api.Module, stream, bufPtr, bu
 	if !ok {
 		return -1
 	}
-	n, err := state.readStream(ctx, stream, buf)
-	if err != nil {
-		return -1
+	return state.readResult(ctx, stream, buf)
+}
+
+// 旧插件只识别 -1。新版 SDK 可请求常见读取错误的固定代码，避免传递含地址的错误文本。
+func (s *instanceState) readResult(ctx context.Context, id uint32, buf []byte) int32 {
+	stream := s.streams[id]
+	n, err := s.readStream(ctx, id, buf)
+	if err == nil {
+		return int32(n)
 	}
-	return int32(n)
+	if stream != nil && stream.readErrorCodes {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return -2
+		case errors.Is(err, context.Canceled):
+			return -3
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			return -4
+		case errors.Is(err, syscall.ECONNRESET):
+			return -5
+		}
+	}
+	return -1
 }
 
 func writeResponse(m api.Module, state *instanceState, respPtr, respCap uint32, data []byte) int64 {
@@ -262,11 +288,12 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		}
 		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL)
 		if err != nil {
-			s.logger(ctx).Warnf("HTTP GET %s 媒体探测失败，原因 %s", u.Host, fetch.HTTPErrorReason(err))
-			return nil, errors.New("media probe failed")
+			reason := fetch.HTTPErrorReason(err)
+			s.logger(ctx).Warnf("GET %s 媒体探测失败：%s", u.Host, reason)
+			return nil, errors.New(reason)
 		}
 		if status >= http.StatusBadRequest {
-			s.logger(ctx).Warnf("HTTP GET %s 媒体探测返回 %d", u.Host, status)
+			s.logger(ctx).Warnf("GET %s 媒体探测返回 HTTP %d", u.Host, status)
 		}
 		return okResponse(map[string]any{"status": status, "prefix": prefix})
 
@@ -334,10 +361,11 @@ func logURL(u *url.URL) string {
 }
 
 type hostHTTPRequest struct {
-	Method    string              `json:"method"`
-	URL       string              `json:"url"`
-	Headers   map[string][]string `json:"headers,omitempty"`
-	TimeoutMS int                 `json:"timeout_ms,omitempty"`
+	Method         string              `json:"method"`
+	URL            string              `json:"url"`
+	Headers        map[string][]string `json:"headers,omitempty"`
+	TimeoutMS      int                 `json:"timeout_ms,omitempty"`
+	ReadErrorCodes bool                `json:"read_error_codes,omitempty"`
 }
 
 type hostHTTPResponse struct {
@@ -348,22 +376,23 @@ type hostHTTPResponse struct {
 
 // httpStream 是一个尚未读完的 HTTP 响应体。
 type httpStream struct {
-	body    io.ReadCloser
-	cancel  context.CancelFunc
-	read    int64
-	method  string
-	host    string
-	start   time.Time
-	status  int
-	length  int64
-	readErr error
+	body           io.ReadCloser
+	cancel         context.CancelFunc
+	read           int64
+	method         string
+	host           string
+	diag           *httpDiagnostics
+	status         int
+	length         int64
+	readErr        error
+	readErrorCodes bool
 }
 
 // httpRequest 发出请求并返回状态与响应头，响应体留在宿主，由插件经 host.read 读取。
 func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, body []byte) (*hostHTTPResponse, error) {
 	u, err := url.Parse(in.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		return nil, errors.New("invalid url")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
@@ -398,27 +427,38 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 		}
 	}
 
-	start := time.Now()
+	deadline, _ := ctx.Deadline()
+	diag := &httpDiagnostics{start: time.Now(), deadline: deadline}
+	if s.log.IsLevelEnabled(logrus.DebugLevel) {
+		diag.requestedRange = req.Header.Get("Range")
+		req = req.WithContext(diag.trace(ctx))
+	}
 	resp, err := s.httpClient.Do(req)
+	at := time.Now()
 	if err != nil {
 		cancel()
 		// 插件也可能记录返回的错误，异常重定向的原文可能包含签名地址。
 		reason := fetch.HTTPErrorReason(err)
-		s.logger(ctx).Warnf("HTTP %s %s 请求失败，耗时 %s，原因 %s", req.Method, u.Host, time.Since(start).Round(time.Millisecond), reason)
+		entry := s.logger(ctx)
+		entry.Warnf("%s %s 请求失败：%s (%s)", req.Method, u.Host, reason, diag.elapsed(at))
+		diag.debug(entry, u.Host, at)
 		return nil, errors.New(reason)
 	}
-	level := logrus.DebugLevel
+	diag.headers, diag.protocol = at, resp.Proto
 	if resp.StatusCode >= http.StatusBadRequest {
-		level = logrus.WarnLevel
+		entry := s.logger(ctx)
+		entry.Warnf("%s %s 返回 HTTP %d (%s)", req.Method, u.Host, resp.StatusCode, diag.elapsed(at))
+		diag.debug(entry, u.Host, at)
+	} else {
+		s.logger(ctx).Debugf("%s %s → %d (%s)", req.Method, u.Host, resp.StatusCode, diag.elapsed(at))
 	}
-	s.logger(ctx).Logf(level, "%s %s → %d (%s)", req.Method, u.Host, resp.StatusCode, time.Since(start).Round(time.Millisecond))
 
 	if s.streams == nil {
 		s.streams = map[uint32]*httpStream{}
 	}
 	s.lastStream++
 	s.streams[s.lastStream] = &httpStream{
-		body: resp.Body, cancel: cancel, start: start,
+		body: resp.Body, cancel: cancel, diag: diag, readErrorCodes: in.ReadErrorCodes,
 		method: req.Method, host: u.Host, status: resp.StatusCode, length: resp.ContentLength,
 	}
 	return &hostHTTPResponse{Status: resp.StatusCode, Headers: resp.Header, Stream: s.lastStream}, nil
@@ -431,9 +471,15 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 	if !ok {
 		return 0, fmt.Errorf("unknown stream %d", id)
 	}
+	if stream.diag.readStart.IsZero() {
+		stream.diag.readStart = time.Now()
+	}
 	var reason string
 	for stream.readErr == nil {
 		n, err := stream.body.Read(buf)
+		if n > 0 && stream.read == 0 {
+			stream.diag.firstBody = time.Now()
+		}
 		stream.read += int64(n)
 		stream.readErr = err
 		if stream.read > s.maxHTTPBytes {
@@ -446,16 +492,44 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 			return n, nil
 		}
 	}
+	end := time.Now()
 	s.closeStream(id)
 	if stream.readErr == io.EOF {
 		return 0, nil
 	}
 	if reason == "" {
-		reason = fetch.HTTPErrorReason(stream.readErr)
+		reason = bodyReadReason(stream.readErr)
 	}
-	s.logger(ctx).Warnf("HTTP %s %s 响应体读取失败，状态 %d，已读 %d 字节，Content-Length=%d，耗时 %s，原因 %s",
-		stream.method, stream.host, stream.status, stream.read, stream.length, time.Since(stream.start).Round(time.Millisecond), reason)
+	size := fmt.Sprintf("%dB", stream.read)
+	if stream.length >= 0 {
+		size = fmt.Sprintf("%d/%dB", stream.read, stream.length)
+	}
+	entry := s.logger(ctx)
+	entry.Warnf("%s %s 读取响应体失败：%s (HTTP %d, %s, %s)",
+		stream.method, stream.host, reason, stream.status, size, stream.diag.elapsed(end))
+	stream.diag.debug(entry, stream.host, end)
 	return 0, stream.readErr
+}
+
+// 读取器可能直接用服务端正文构造错误。网络错误和标准流错误保留 Go 原因。
+func bodyReadReason(err error) string {
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return fetch.HTTPErrorReason(err)
+	}
+	if code, ok := errors.AsType[syscall.Errno](err); ok {
+		return code.Error()
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.ErrClosedPipe, http.ErrBodyReadAfterClose, net.ErrClosed} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	for _, prefix := range []string{"http:", "http2:", "gzip:", "flate:", "malformed MIME header", "invalid byte in chunk length", "chunked line ends with bare LF"} {
+		if strings.HasPrefix(err.Error(), prefix) {
+			return fetch.HTTPErrorReason(err)
+		}
+	}
+	return "响应流异常"
 }
 
 func (s *instanceState) closeStream(id uint32) {

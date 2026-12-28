@@ -634,6 +634,9 @@ func (a *App) apiConfig(r *http.Request, user webapp.User) (any, error) {
 		if host.Instances > 0 {
 			section.Items = append(section.Items, newConfigItem("instances", host.Instances, false))
 		}
+		if host.CallTimeout > 0 {
+			section.Items = append(section.Items, newConfigItem("call_timeout", host.CallTimeout, false))
+		}
 		if host.MemoryMB > 0 {
 			section.Items = append(section.Items, newConfigItem("memory_mb", host.MemoryMB, false))
 		}

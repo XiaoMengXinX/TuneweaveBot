@@ -175,7 +175,7 @@ func TestWatchUpload(t *testing.T) {
 
 	var mu sync.Mutex
 	var texts []string
-	status := func(s string) error {
+	status := func(_ context.Context, s string) error {
 		mu.Lock()
 		texts = append(texts, s)
 		mu.Unlock()
@@ -208,7 +208,7 @@ func TestWatchUpload(t *testing.T) {
 func TestWatchUploadShowsFirstFrameImmediately(t *testing.T) {
 	shown := make(chan string, 1)
 	a := &App{}
-	progress, stop := a.watchUpload(t.Context(), func(s string) error {
+	progress, stop := a.watchUpload(t.Context(), func(_ context.Context, s string) error {
 		shown <- s
 		return nil
 	}, store.SongInfo{SongName: "散歩道"}, time.Hour)
@@ -250,9 +250,9 @@ func TestFloodWait(t *testing.T) {
 	}
 	a := newTestApp(tg)
 
-	status := a.statusEditor(context.Background(), 42, 1)
+	status := a.statusEditor(42, 1)
 	for range 2 {
-		if err := status("text"); err != nil {
+		if err := status(t.Context(), "text"); err != nil {
 			t.Fatalf("status = %v", err)
 		}
 	}

@@ -3,6 +3,8 @@ package pluginsdk
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
+	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/internal/hostlink"
 )
@@ -38,9 +40,19 @@ func callHost(name string, req any, blob []byte, out any) error {
 
 // Context 提供宿主能力。
 type Context struct {
+	deadline   time.Time
+	legacyLogs bool
 	// CanProbeMedia 表示宿主支持探测且插件声明了 MediaProbeHosts。
 	CanProbeMedia bool
 	CanBatchKV    bool // 宿主支持多键原子比较和更新。
+}
+
+// Deadline 返回当前调用的宿主截止时间。旧宿主未提供时 ok 为 false。
+func (c *Context) Deadline() (deadline time.Time, ok bool) {
+	if c == nil {
+		return time.Time{}, false
+	}
+	return c.deadline, !c.deadline.IsZero()
 }
 
 // 日志级别。
@@ -51,9 +63,19 @@ const (
 	LevelError = "error"
 )
 
+// 旧宿主直接输出插件消息。遇到凭据、链接或多行内容时省略这条诊断的详情。
+var sensitiveLog = regexp.MustCompile(`(?i)//|[\r\n\x1b]|\b(?:bearer\s|gh[pousr]_|github_pat_|[0-9]{5,}:[\w-]{20,})|(?:cookie|authorization|token|api[_-]?key|password|secret|sign(?:ature)?|sig|session(?:id)?|sid(?:[13]p|ts|rts|cc)?|login_info|music_u|sp_dc|qm_keyst|qqmusic_key|musickey|vkey|skey|ptsigx|codekey|authst|ticket)[\\"' \t]*[:=]`)
+
+func (c *Context) logMessage(message string) string {
+	if c != nil && c.legacyLogs && sensitiveLog.MatchString(message) {
+		return "诊断信息可能包含凭据，详情已隐藏"
+	}
+	return message
+}
+
 // Log 写一条宿主日志，宿主会带上插件名。不要写入 cookie、token 等凭据内容。
 func (c *Context) Log(level, message string) {
-	_ = callHost("log", map[string]string{"level": level, "message": message}, nil, nil)
+	_ = callHost("log", map[string]string{"level": level, "message": c.logMessage(message)}, nil, nil)
 }
 
 // Config 把 [plugins.<name>] 段解码到 v。

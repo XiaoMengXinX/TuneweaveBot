@@ -117,6 +117,7 @@ type PluginSettings struct {
 	SkipAuthCheck bool     // auth_check = false
 	AuthNotify    *bool    // auth_notify，未配置时沿用插件声明
 	Instances     int      // 覆盖 [plugins] instances，0 表示未设置
+	CallTimeout   Duration // 省略时沿用 [plugins] call_timeout
 	MemoryMB      int      // 覆盖 [plugins] memory_mb，0 表示未设置
 	GitHubToken   string   // 仅供宿主检查和下载 GitHub Release 更新
 	Proxy         *url.URL // 该插件接口请求单独使用的代理，nil 表示沿用 [plugins] proxy
@@ -335,6 +336,12 @@ func splitPluginSettings(sections map[string]map[string]any) (map[string]PluginS
 				return nil, fmt.Errorf("配置项 [plugins.%s] instances 必须为正整数", name)
 			}
 			settings.Instances = int(n)
+		}
+		if raw, ok := section["call_timeout"]; ok {
+			value, ok := raw.(string)
+			if !ok || settings.CallTimeout.UnmarshalText([]byte(value)) != nil || settings.CallTimeout <= 0 {
+				return nil, fmt.Errorf("配置项 [plugins.%s] call_timeout 必须为正时长", name)
+			}
 		}
 		if raw, ok := section["memory_mb"]; ok {
 			n, ok := raw.(int64)

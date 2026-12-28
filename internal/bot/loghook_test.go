@@ -9,6 +9,8 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 )
 
 func TestExpectedErrorHook(t *testing.T) {
@@ -22,7 +24,7 @@ func TestExpectedErrorHook(t *testing.T) {
 		{msg: "bad request, Bad Request: message to delete not found", want: "level=warning"},
 		{msg: "too many requests, Too Many Requests: retry after 8: retry_after 8", want: "level=warning"},
 		{msg: "bad request, Bad Request: can't parse entities", want: "level=error"},
-		{msg: "歌曲无可用音源: netease 1, no audio url: 无版权或已下架 (code 404, fee 0)", want: "level=info"},
+		{msg: render.UploadTooLarge, want: "level=info"},
 	} {
 		var buf bytes.Buffer
 		log := logrus.New()
@@ -31,6 +33,18 @@ func TestExpectedErrorHook(t *testing.T) {
 		log.Errorln(tt.msg)
 		if !strings.Contains(buf.String(), tt.want) {
 			t.Errorf("%q logged as %q, want %s", tt.msg, buf.String(), tt.want)
+		}
+	}
+}
+
+func TestNoAudioLog(t *testing.T) {
+	var buf bytes.Buffer
+	a := &App{log: logrus.New()}
+	a.log.SetOutput(&buf)
+	a.logMusicError(t.Context(), &musicFailure{provider: "netease", cause: &provider.NoAudioError{Reason: "无版权或已下架"}})
+	for _, part := range []string{"level=info", "plugin=netease", "无可用音源：无版权或已下架"} {
+		if !strings.Contains(buf.String(), part) {
+			t.Fatalf("missing %q: %s", part, &buf)
 		}
 	}
 }

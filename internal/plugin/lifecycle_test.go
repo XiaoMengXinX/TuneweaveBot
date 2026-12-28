@@ -359,7 +359,7 @@ func TestCompileCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 合法的空模块能编译，但缺少插件导出。
-	if _, err := r.inspect(t.Context(), []byte("\x00asm\x01\x00\x00\x00"), "install"); err == nil {
+	if _, err := r.inspect(t.Context(), []byte("\x00asm\x01\x00\x00\x00"), "install", 0); err == nil {
 		t.Fatal("缺少导出的模块应被拒绝")
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {

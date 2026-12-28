@@ -25,10 +25,14 @@ type NoAudioError struct {
 }
 
 func (e *NoAudioError) Error() string {
+	message := "无可用音源"
 	if e.Reason != "" {
-		return fmt.Sprintf("no audio url: %s (code %d, fee %d)", e.Reason, e.Code, e.Fee)
+		message += "：" + e.Reason
 	}
-	return fmt.Sprintf("no audio url (code %d, fee %d)", e.Code, e.Fee)
+	if e.Code != 0 || e.Fee != 0 {
+		message += fmt.Sprintf(" (code=%d, fee=%d)", e.Code, e.Fee)
+	}
+	return message
 }
 
 // Provider 是一个音乐平台适配器。

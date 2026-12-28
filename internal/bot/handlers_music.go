@@ -15,6 +15,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
@@ -258,7 +259,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		return &provider.Track{Ref: canonical, PageURL: a.refLink(ref), ShareText: a.providers.ShareURL(canonical)}
 	}
 
-	sendHit := func(songInfo store.SongInfo, statusMsgID int, status func(string) error) error {
+	sendHit := func(songInfo store.SongInfo, statusMsgID int, status statusUpdate) error {
 		if _, err := a.sendMusic(ctx, songInfo, displayTrack(songInfo), "", "", chatID, reply, nil); err != nil {
 			a.showStatus(ctx, status, downloadFailureText(songInfo, render.SendFailed))
 			return err
@@ -275,7 +276,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		if err != nil {
 			return err
 		}
-		status := a.statusEditor(ctx, chatID, msgResult.ID)
+		status := a.statusEditor(chatID, msgResult.ID)
 		return sendHit(songInfo, msgResult.ID, status)
 	}
 
@@ -291,7 +292,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 	if err != nil {
 		return err
 	}
-	status := a.statusEditor(ctx, chatID, msgResult.ID)
+	status := a.statusEditor(chatID, msgResult.ID)
 
 	songInfo, hit, err := a.ensureMusic(ctx, canonical, ref, musicDelivery{
 		origin: target.origin,
@@ -307,7 +308,7 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 		if onInfo != nil {
 			onInfo(songInfo)
 		}
-		if err := status(render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.HitCache)); err != nil {
+		if err := status(ctx, render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.HitCache)); err != nil {
 			return err
 		}
 		return sendHit(songInfo, msgResult.ID, status)
@@ -317,8 +318,10 @@ func (a *App) processMusic(ctx context.Context, ref provider.Ref, target musicTa
 	return a.deleteMessage(ctx, chatID, msgResult.ID)
 }
 
+// WebApp 传来的 ID 可能在音源校验前进入日志。
 // musicFailure 只共享音源和文件处理错误。聊天权限或请求取消由每位用户单独处理。
 type musicFailure struct {
+	logged   atomic.Bool
 	provider string
 	text     string
 	cause    error
@@ -331,6 +334,14 @@ func (a *App) logMusicError(ctx context.Context, err error) {
 	entry := a.log.WithContext(ctx)
 	if failure, ok := errors.AsType[*musicFailure](err); ok {
 		entry = entry.WithField("plugin", failure.provider)
+		if failure.logged.Swap(true) {
+			entry.Debugf("复用同一首歌的失败结果：%v", err)
+			return
+		}
+	}
+	if _, ok := errors.AsType[*provider.NoAudioError](err); ok {
+		entry.Infoln(err)
+		return
 	}
 	entry.Errorln(err)
 }
@@ -340,12 +351,14 @@ type musicAttempt struct {
 	refresh fetch.URLRefresh
 }
 
+type statusUpdate func(context.Context, string) error
+
 type musicDelivery struct {
 	origin requestOrigin
 	onInfo func(store.SongInfo)
 	chatID int64
 	reply  *models.ReplyParameters
-	status func(string) error
+	status statusUpdate
 }
 
 func (a *App) ensureMusic(ctx context.Context, ref, display provider.Ref, delivery musicDelivery) (store.SongInfo, bool, error) {
@@ -410,7 +423,7 @@ func (a *App) downloadOnce(ctx context.Context, ref, display provider.Ref, deliv
 	song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
 	if errors.Is(err, fetch.ErrRefreshURL) && ctx.Err() == nil {
 		// 临时直链遭拒后重新解析一次，沿用当前下载位和同曲请求合并。
-		a.log.WithContext(ctx).WithField("plugin", ref.Provider).Infof("歌曲 %s 音频下载返回 HTTP 403，重新解析", ref.ID)
+		a.log.WithContext(ctx).WithField("plugin", ref.Provider).Debugf("歌曲 %s 音频下载返回 HTTP 403，重新解析", logging.Field(ref.ID))
 		task.setPhase(phaseResolving)
 		song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
 	}
@@ -429,23 +442,23 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		return songInfo, &musicFailure{provider: ref.Provider, text: text, cause: err}
 	}
 	fileFailure := func(reason string, err error) (store.SongInfo, error) {
-		return fail(downloadFailureText(songInfo, reason), fmt.Errorf("%s %s %s: %w", ref.Provider, ref.ID, reason, err))
+		return fail(downloadFailureText(songInfo, reason), fmt.Errorf("歌曲 %s %s：%w", logging.Field(ref.ID), reason, err))
 	}
-	if err := status(render.FetchInfo); err != nil {
+	if err := status(ctx, render.FetchInfo); err != nil {
 		return songInfo, err
 	}
 	interval := statusInterval(chatID)
 
 	// 插件在 resolve 内经 media.download 下载时的进度
 	due := throttle(interval)
-	resolveCtx := plugin.WithDownloadProgress(ctx, func(p plugin.DownloadProgress) {
+	resolveCtx := plugin.WithDownloadProgress(ctx, func(ctx context.Context, p plugin.DownloadProgress) {
 		task.setTitle(p.Title, p.Album)
 		task.progress(phaseResolving, p.Written, p.Total)
 		if !due() {
 			return
 		}
 		text := render.TransferWithInfo(p.Title, p.Album, "", render.Downloading, p.Speed, p.Written, p.Total)
-		if err := status(text); err != nil {
+		if err := status(ctx, text); err != nil {
 			a.log.WithContext(ctx).Errorln(err)
 		}
 	})
@@ -453,30 +466,36 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), provider.ErrAuthRequired)
 	}
 	version := a.loginVersion(ref.Provider)
+	resolveStart := time.Now()
 	track, err := a.providers.Resolve(resolveCtx, ref)
 	if err != nil {
+		elapsed := time.Since(resolveStart).Round(time.Millisecond)
 		if track != nil {
 			a.fillSongInfo(&songInfo, track, ref, task.origin)
 			if onInfo != nil {
 				onInfo(songInfo)
 			}
 		}
-		if errors.Is(err, provider.ErrRateLimited) {
-			return fail(render.PlatformLimited, err)
+		if noAudio, ok := errors.AsType[*provider.NoAudioError](err); ok {
+			reason := noAudio.Reason
+			if logging.Field(reason) != reason || strings.Contains(reason, "//") {
+				reason = ""
+			}
+			return fail(render.NoAudio(reason), fmt.Errorf("歌曲 %s %w", logging.Field(ref.ID), noAudio))
 		}
-		if errors.Is(err, provider.ErrAuthRequired) {
+		text := render.FetchInfoFailed
+		switch {
+		case errors.Is(err, provider.ErrRateLimited):
+			text = render.PlatformLimited
+		case errors.Is(err, provider.ErrAuthRequired):
 			a.setLoginStatus(ctx, ref.Provider, false, version)
-			return fail(render.CookieExpired(a.providerDisplay(ref.Provider)), err)
+			text = render.CookieExpired(a.providerDisplay(ref.Provider))
 		}
-		var noAudio *provider.NoAudioError
-		if errors.As(err, &noAudio) {
-			return fail(render.NoAudio(noAudio.Reason), fmt.Errorf("%s: %s %s, %v", render.NoAudioLog, ref.Provider, ref.ID, noAudio))
-		}
-		return fail(render.FetchInfoFailed, err)
+		return fail(text, fmt.Errorf("歌曲 %s 解析失败：%w (%s)", logging.Field(ref.ID), err, elapsed))
 	}
 	if track == nil {
 		// provider 返回 (nil, nil)：没有可用结果，否则后续解引用会 panic
-		return fail(render.FetchInfoFailed, fmt.Errorf("%s: music %s 返回空结果", render.FetchInfoFailed, ref.ID))
+		return fail(render.FetchInfoFailed, fmt.Errorf("歌曲 %s 解析失败：插件返回空结果", logging.Field(ref.ID)))
 	}
 	a.fillSongInfo(&songInfo, track, ref, task.origin)
 	task.setSong(songInfo)
@@ -488,7 +507,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		track.PageURL = a.refLink(display)
 	}
 	if track.AudioURL == "" {
-		return fail(render.GetURLFailed, fmt.Errorf("%s: music %s", render.GetURLFailed, ref.ID))
+		return fail(render.GetURLFailed, fmt.Errorf("歌曲 %s 未返回下载地址", logging.Field(ref.ID)))
 	}
 	// 插件经 media.* 写入的文件：宿主直接取用，不走 URL 下载/校验。
 	mediaPath := a.plugins.MediaPath(track.AudioURL)
@@ -524,7 +543,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		if p.Attempt > 1 {
 			statusText = render.Redownloading
 		}
-		if err := status(render.TransferWithInfo(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, statusText, p.Speed, p.Written, p.Total)); err != nil {
+		if err := status(ctx, render.TransferWithInfo(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, statusText, p.Speed, p.Written, p.Total)); err != nil {
 			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
@@ -544,7 +563,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		}
 	} else {
 		task.setPhase(phaseDownloading)
-		if err := status(render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.Downloading)); err != nil {
+		if err := status(ctx, render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.Downloading)); err != nil {
 			return songInfo, err
 		}
 		if err := a.dl.DownloadMusic(ctx, fetch.Request{
@@ -558,7 +577,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 				if ranged {
 					mode = "分片"
 				}
-				a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s 音频%s GET %s 返回 HTTP %d", ref.ID, mode, host, status)
+				a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s 音频%s GET %s 返回 HTTP %d", logging.Field(ref.ID), mode, host, status)
 			},
 		}, onProgress); err != nil {
 			if data := track.Extra["retry_resolve_data"]; err == fetch.ErrRefreshURL && data != "" {
@@ -584,7 +603,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 	if track.CoverURL != "" {
 		picName := filepath.Join(filepath.Base(dir), "cover")
 		if err := a.dl.DownloadCover(ctx, track.CoverURL, track.Extra["cover_fallback_url"], picName, tagging.MaxCoverBytes); err != nil {
-			a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s 封面下载失败，原因 %s", ref.ID, fetch.HTTPErrorReason(err))
+			a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s 封面下载失败：%s", logging.Field(ref.ID), fetch.HTTPErrorReason(err))
 		} else {
 			picPath = filepath.Join(dir, "cover")
 			resized, err := tagging.ResizeCover(ctx, picPath)
@@ -628,7 +647,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 			return fail(render.UploadTooLarge, errUploadTooLarge)
 		}
 	}
-	if err := status(render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.Uploading)); err != nil {
+	if err := status(ctx, render.MusicStatus(songInfo.SongName, songInfo.SongAlbum, songInfo.FileExt, render.Uploading)); err != nil {
 		return songInfo, err
 	}
 
@@ -656,7 +675,7 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 		songInfo.FileID = audio.Document.FileID
 	default:
 		a.showStatus(ctx, status, downloadFailureText(songInfo, render.SendFailed))
-		return songInfo, fmt.Errorf("发送后未返回文件 ID: music %s", ref.ID)
+		return songInfo, fmt.Errorf("歌曲 %s 发送后未返回文件 ID", logging.Field(ref.ID))
 	}
 	// Telegram 已接受文件，原请求结束后仍需保存缓存。
 	if err := a.store.WithContext(context.WithoutCancel(ctx)).Save(&songInfo); err != nil {
@@ -709,8 +728,8 @@ func songFileName(artists, name, ext string) string {
 	return textx.SanitizeFilename(fmt.Sprintf("%s - %s.%s", strings.ReplaceAll(artists, "/", ","), name, ext))
 }
 
-func (a *App) showStatus(ctx context.Context, status func(string) error, text string) {
-	if err := status(text); err != nil {
+func (a *App) showStatus(ctx context.Context, status statusUpdate, text string) {
+	if err := status(ctx, text); err != nil {
 		a.log.WithContext(ctx).Errorln(err)
 	}
 }
@@ -771,7 +790,7 @@ func throttle(interval time.Duration) func() bool {
 
 // watchUpload 在上传开始时显示进度，之后每隔 interval 刷新。返回的 progress 交给上传使用；
 // stop 停止刷新并等待进行中的编辑完成，之后才能写入其他状态。
-func (a *App) watchUpload(ctx context.Context, status func(string) error, songInfo store.SongInfo, interval time.Duration) (progress uploadProgress, stop func()) {
+func (a *App) watchUpload(ctx context.Context, status statusUpdate, songInfo store.SongInfo, interval time.Duration) (progress uploadProgress, stop func()) {
 	var sent, total atomic.Int64
 	var startOnce sync.Once
 	started, done, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -814,11 +833,11 @@ func (a *App) watchUpload(ctx context.Context, status func(string) error, songIn
 
 // statusEditor 返回编辑状态消息的函数。被 Telegram 限流（429）时放弃这次编辑，
 // 并在 retry_after 结束前跳过后续编辑：状态刷新不应中止点歌，限流期间继续请求只会延长限流。
-func (a *App) statusEditor(ctx context.Context, chatID int64, messageID int) func(string) error {
+func (a *App) statusEditor(chatID int64, messageID int) statusUpdate {
 	var mu sync.Mutex
 	var mutedUntil time.Time
 	var deleted bool
-	return func(text string) error {
+	return func(ctx context.Context, text string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if deleted || time.Now().Before(mutedUntil) {

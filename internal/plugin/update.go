@@ -102,7 +102,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, name string) (Update, error) 
 	if err != nil {
 		return Update{}, err
 	}
-	got, err := m.runtime.inspect(ctx, wasm, name)
+	got, err := m.runtime.inspect(ctx, wasm, name, p.callTimeout())
 	if err != nil {
 		return Update{}, err
 	}

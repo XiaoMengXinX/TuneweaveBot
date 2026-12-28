@@ -21,7 +21,7 @@ func (m *Manager) Install(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	manifest, err := m.runtime.inspect(ctx, wasm, "install")
+	manifest, err := m.runtime.inspect(ctx, wasm, "install", 0)
 	if err != nil {
 		return "", err
 	}

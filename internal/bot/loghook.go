@@ -19,12 +19,6 @@ var expectedErrors = []string{
 	"Too Many Requests",
 }
 
-// infoErrors 是正常业务结果（如歌曲无版权），降为 info。
-var infoErrors = []string{
-	render.NoAudioLog,
-	render.UploadTooLarge,
-}
-
 // ExpectedErrorHook 将预期的 Telegram 错误降级为 warning、正常业务结果降级为 info，保留原调用位置
 type ExpectedErrorHook struct{}
 
@@ -33,11 +27,9 @@ func (ExpectedErrorHook) Levels() []logrus.Level {
 }
 
 func (ExpectedErrorHook) Fire(entry *logrus.Entry) error {
-	for _, s := range infoErrors {
-		if strings.HasPrefix(entry.Message, s) {
-			entry.Level = logrus.InfoLevel
-			return nil
-		}
+	if strings.HasPrefix(entry.Message, render.UploadTooLarge) {
+		entry.Level = logrus.InfoLevel
+		return nil
 	}
 	for _, s := range expectedErrors {
 		if strings.Contains(entry.Message, s) {

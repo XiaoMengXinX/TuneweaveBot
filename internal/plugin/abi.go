@@ -7,6 +7,8 @@ import (
 )
 
 type envelope struct {
+	RedactLogs bool   `json:"redact_logs,omitempty"`
+	DeadlineMS int64  `json:"deadline_ms,omitempty"`
 	KVBatch    bool   `json:"kv_batch,omitempty"`
 	MediaProbe bool   `json:"media_probe,omitempty"`
 	ABI        int    `json:"abi"`
@@ -23,6 +25,7 @@ type response struct {
 type pluginError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	LogSafe bool   `json:"log_safe,omitempty"`
 }
 
 func (e *pluginError) Error() string { return e.Code + ": " + e.Message }

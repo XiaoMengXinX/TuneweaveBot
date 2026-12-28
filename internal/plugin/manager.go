@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -36,6 +37,7 @@ type Config struct {
 type Settings struct {
 	Disabled    bool
 	Instances   int             // 常驻实例数，0 表示使用 Runtime.Instances
+	CallTimeout time.Duration   // 省略时沿用 Runtime.CallTimeout
 	MemoryMB    int             // 单个实例的内存上限，0 表示使用 Runtime.MemoryMB
 	Proxy       *url.URL        // 只用于该插件 http.request 的代理，nil 表示沿用宿主代理
 	GitHubToken string          // 仅用于 GitHub Release 更新
@@ -86,6 +88,9 @@ func Load(ctx context.Context, cfg Config, st *store.Store, log *logrus.Logger, 
 
 func (m *Manager) load(ctx context.Context, cfg Config) error {
 	m.dir, m.settings = cfg.Dir, cfg.Plugins
+	for _, settings := range cfg.Plugins {
+		m.runtime.maxCallTimeout = max(m.runtime.maxCallTimeout, settings.CallTimeout)
+	}
 	files, err := pluginFiles(m.dir)
 	if err != nil {
 		return err

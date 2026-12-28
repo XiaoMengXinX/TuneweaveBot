@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
@@ -87,7 +89,7 @@ func (a *ProviderAdapter) Metadata(ctx context.Context, ref provider.Ref) (*prov
 		return out.Track, nil
 	}
 	if !errors.Is(err, provider.ErrUnsupported) {
-		return nil, err
+		return nil, fmt.Errorf("歌曲 %s 获取详情失败：%w", logging.Field(ref.ID), err)
 	}
 
 	track, err := a.Resolve(ctx, ref)
@@ -180,7 +182,7 @@ func (a *ProviderAdapter) SearchLocale(ctx context.Context, keyword string, limi
 func (a *ProviderAdapter) Lyrics(ctx context.Context, ref provider.Ref) (*provider.Lyric, error) {
 	var out provider.Lyric
 	if err := a.plugin.call(ctx, "provider.lyrics", map[string]any{"ref": ref}, nil, &out); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("歌曲 %s 获取歌词失败：%w", logging.Field(ref.ID), err)
 	}
 	return &out, nil
 }
