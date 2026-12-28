@@ -402,11 +402,10 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		cancel()
-		if ue, ok := errors.AsType[*url.Error](err); ok {
-			err = ue.Err
-		}
-		s.logger(ctx).Warnf("HTTP %s %s 请求失败，耗时 %s，原因 %s", req.Method, u.Host, time.Since(start).Round(time.Millisecond), fetch.HTTPErrorReason(err))
-		return nil, err
+		// 插件也可能记录返回的错误，异常重定向的原文可能包含签名地址。
+		reason := fetch.HTTPErrorReason(err)
+		s.logger(ctx).Warnf("HTTP %s %s 请求失败，耗时 %s，原因 %s", req.Method, u.Host, time.Since(start).Round(time.Millisecond), reason)
+		return nil, errors.New(reason)
 	}
 	level := logrus.DebugLevel
 	if resp.StatusCode >= http.StatusBadRequest {

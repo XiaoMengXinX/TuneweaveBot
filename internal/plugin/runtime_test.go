@@ -244,6 +244,21 @@ func TestHTTPTruncatedBodyLog(t *testing.T) {
 	}
 }
 
+func TestHTTPRedirectErrorPrivacy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/%zz?sig=private-value")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	s := &instanceState{plugin: "demo", allowedHosts: []string{"127.0.0.1"}, httpClient: hostCallClient(srv.Client().Transport), log: logrus.New()}
+	s.log.SetOutput(&logs)
+	_, err := s.httpRequest(t.Context(), hostHTTPRequest{URL: srv.URL}, nil)
+	if err == nil || logs.Len() == 0 || strings.Contains(logs.String()+err.Error(), "private-value") {
+		t.Fatalf("redirect error = %v, log = %q", err, &logs)
+	}
+}
+
 func TestHTTPFailureLogPrivacy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/private/success" {
