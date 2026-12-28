@@ -21,6 +21,7 @@ import (
 	tgb "github.com/go-telegram/bot"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
@@ -286,7 +287,7 @@ func (a *App) apiCacheDelete(r *http.Request, user webapp.User) (any, error) {
 	if _, _, err := a.store.DeleteByRef(song.Provider, song.TrackID); err != nil {
 		return nil, err
 	}
-	a.log.Printf("管理员 %d 从面板清除缓存: %s %s [%s]", user.ID, song.Provider, song.TrackID, song.SongName)
+	a.log.WithContext(r.Context()).Printf("管理员 %d 从面板清除缓存: %s %s [%s]", user.ID, song.Provider, song.TrackID, song.SongName)
 	return nil, nil
 }
 
@@ -359,7 +360,7 @@ func (a *App) apiPluginSetDefault(r *http.Request, user webapp.User) (any, error
 		if err := config.SetDefaultPlugin(a.cfgPath, req.Name); err != nil {
 			return err
 		}
-		a.log.Printf("管理员 %d 从面板设置默认音源 %q", user.ID, req.Name)
+		a.log.WithContext(r.Context()).Printf("管理员 %d 从面板设置默认音源 %q", user.ID, req.Name)
 		return nil
 	})
 }
@@ -422,7 +423,7 @@ func (a *App) apiBotUpdate(r *http.Request, user webapp.User) (any, error) {
 	if !ok || offer.bot == nil {
 		return nil, conflict(msgUpdateExpired)
 	}
-	if err := a.installBotUpdate(offer.bot, user.ID); err != nil {
+	if err := a.installBotUpdate(r.Context(), offer.bot, user.ID); err != nil {
 		return nil, &apiError{http.StatusUnprocessableEntity, msgBotUpdateFailed}
 	}
 	return map[string]string{"version": offer.bot.Version}, nil
@@ -447,7 +448,7 @@ func (a *App) apiPluginUpdate(r *http.Request, user webapp.User) (any, error) {
 	results := make([]updateDTO, 0, len(req.Names))
 	reloading := false
 	// 用 workCtx：更新不因页面关闭或网络抖动而中断
-	for _, res := range a.applyUpdates(a.workCtx, req.Names) {
+	for _, res := range a.applyUpdates(logging.InheritRequest(a.workCtx, r.Context()), req.Names) {
 		dto := updateDTO{Name: res.name, DisplayName: a.pluginDisplayName(res.name)}
 		if res.err != nil {
 			dto.Error = res.err.Error()
@@ -486,13 +487,13 @@ func (a *App) apiPluginInstall(r *http.Request, user webapp.User) (any, error) {
 	}
 	return nil, a.pluginChange(func() error {
 		// 用 workCtx：安装不因页面关闭或网络抖动而中断
-		ctx, cancel := context.WithTimeout(a.workCtx, updateApplyTimeout)
+		ctx, cancel := context.WithTimeout(logging.InheritRequest(a.workCtx, r.Context()), updateApplyTimeout)
 		defer cancel()
 		name, err := a.plugins.Install(ctx, req.URL)
 		if err != nil {
 			return err
 		}
-		a.log.Printf("管理员 %d 从面板安装插件 %s", user.ID, name)
+		a.log.WithContext(r.Context()).Printf("管理员 %d 从面板安装插件 %s", user.ID, name)
 		return nil
 	})
 }
@@ -508,7 +509,7 @@ func (a *App) apiPluginSetAuth(r *http.Request, user webapp.User) (any, error) {
 	if req.Enabled == nil {
 		return nil, badRequest(msgBadRequest)
 	}
-	return nil, a.setPluginAuth(r.PathValue("name"), req.Key, *req.Enabled, user.ID)
+	return nil, a.setPluginAuth(r.Context(), r.PathValue("name"), req.Key, *req.Enabled, user.ID)
 }
 
 func (a *App) apiPluginSetEnabled(r *http.Request, user webapp.User) (any, error) {
@@ -530,13 +531,13 @@ func (a *App) apiPluginUninstall(r *http.Request, user webapp.User) (any, error)
 		if err := a.plugins.Uninstall(name); err != nil {
 			return err
 		}
-		a.log.Printf("管理员 %d 从面板卸载插件 %s", user.ID, name)
+		a.log.WithContext(r.Context()).Printf("管理员 %d 从面板卸载插件 %s", user.ID, name)
 		return nil
 	})
 }
 
 func (a *App) apiReload(r *http.Request, user webapp.User) (any, error) {
-	a.log.Printf("管理员 %d 从面板触发重载", user.ID)
+	a.log.WithContext(r.Context()).Printf("管理员 %d 从面板触发重载", user.ID)
 	a.requestReload()
 	return nil, nil
 }
@@ -550,7 +551,7 @@ func (a *App) apiSetCacheChat(r *http.Request, user webapp.User) (any, error) {
 	}
 	persistErr, err := a.setCacheChat(r.Context(), req.ChatID, true)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(r.Context()).Errorln(err)
 		return nil, &apiError{http.StatusBadGateway, msgCacheChatFailed}
 	}
 	var warning string

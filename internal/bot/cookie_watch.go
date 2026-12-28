@@ -93,13 +93,13 @@ func (a *App) checkCredential(ctx context.Context, name string) {
 		return
 	}
 	if err != nil {
-		a.log.Warnf("检查 %s 登录状态失败，保留上次结果: %v", name, err)
+		a.log.WithContext(ctx).Warnf("检查 %s 登录状态失败，保留上次结果: %v", name, err)
 		return
 	}
-	a.setLoginStatus(name, status.Authenticated, version)
+	a.setLoginStatus(ctx, name, status.Authenticated, version)
 }
 
-func (a *App) setLoginStatus(name string, loggedIn bool, version uint64) {
+func (a *App) setLoginStatus(ctx context.Context, name string, loggedIn bool, version uint64) {
 	a.warnMu.Lock()
 	w := a.loginWatch(name)
 	if version != 0 && version != w.version {
@@ -111,7 +111,7 @@ func (a *App) setLoginStatus(name string, loggedIn bool, version uint64) {
 	notice := a.updateLoginNotice(name, w)
 	a.warnMu.Unlock()
 	if changed {
-		a.log.Printf("%s 登录状态：%s", name, render.LoginStatus(a.auth.State(name)))
+		a.log.WithContext(ctx).WithField("plugin", name).Printf("登录状态：%s", render.LoginStatus(a.auth.State(name)))
 	}
 	if notice != nil {
 		// 手动登录和退出持有loginMu，避免网络请求阻塞其他平台的登录。
@@ -162,11 +162,11 @@ func (a *App) updateLoginNotice(name string, w *loginWatch) func() {
 
 func (a *App) finishLogin(ctx context.Context, auth provider.Authenticator, state *provider.AuthState) loginEvent {
 	if err := auth.Apply(ctx, state.Credential); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return loginEvent{state: loginFailed}
 	}
-	a.setLoginStatus(auth.Name(), true, 0)
-	a.log.Printf("%s 登录成功: %s", auth.Name(), state.Nickname)
+	a.setLoginStatus(ctx, auth.Name(), true, 0)
+	a.log.WithContext(ctx).WithField("plugin", auth.Name()).Printf("登录成功：%s", state.Nickname)
 	return loginEvent{state: loginSuccess, nickname: state.Nickname}
 }
 
@@ -182,7 +182,7 @@ func (a *App) notifyAdmins(ctx context.Context, text string, markup models.Reply
 			ReplyMarkup: markup,
 		})
 		if err != nil && ctx.Err() == nil {
-			a.log.Warnf("通知管理员 %d 失败: %v", adminID, err)
+			a.log.WithContext(ctx).Warnf("通知管理员 %d 失败: %v", adminID, err)
 		}
 	}
 }

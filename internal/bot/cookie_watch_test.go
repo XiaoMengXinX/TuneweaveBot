@@ -128,7 +128,7 @@ auth_check = false
 		if len(rec.messages) != 3 || p.checks.Load() != 9 {
 			t.Fatal("alert did not use known login state")
 		}
-		a.setLoginStatus("guest", true, 0)
+		a.setLoginStatus(t.Context(), "guest", true, 0)
 		p.fail.Store(true)
 		set(`{"key":"auth_check","enabled":true}`)
 		time.Sleep(cookieWarnInterval)
@@ -177,7 +177,7 @@ func TestLoginSupersedesPendingSearch(t *testing.T) {
 	setTestProvider(t, a, p)
 	a.cfg.Plugins.Settings[p.Name()] = config.PluginSettings{AuthNotify: new(false)}
 	p.searchFn = func(ctx context.Context, _ string, _, _ int) ([]provider.TrackSummary, int, error) {
-		a.setLoginStatus(p.Name(), true, 0)
+		a.setLoginStatus(t.Context(), p.Name(), true, 0)
 		return nil, 0, provider.ErrAuthRequired
 	}
 	_, err := a.searchTracks(t.Context(), p.Name(), "old session")

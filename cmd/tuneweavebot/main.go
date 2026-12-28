@@ -91,7 +91,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
 			os.Exit(1)
 		}
-		log, closeLog := logging.Setup(cfg.Log.Level, cfg.Log.Path)
+		log, closeLog := logging.Setup(cfg.Log.Level, cfg.Log.Path, bot.ExpectedErrorHook{})
 		log.Printf("TuneweaveBot %s 启动中", build.VersionName)
 
 		// 插件 HTTP 统一走 [plugins] proxy

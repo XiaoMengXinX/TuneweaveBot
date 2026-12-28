@@ -25,14 +25,14 @@ var infoErrors = []string{
 	render.UploadTooLarge,
 }
 
-// expectedErrorHook 将预期的 Telegram 错误降级为 warning、正常业务结果降级为 info，保留原调用位置
-type expectedErrorHook struct{}
+// ExpectedErrorHook 将预期的 Telegram 错误降级为 warning、正常业务结果降级为 info，保留原调用位置
+type ExpectedErrorHook struct{}
 
-func (expectedErrorHook) Levels() []logrus.Level {
+func (ExpectedErrorHook) Levels() []logrus.Level {
 	return []logrus.Level{logrus.ErrorLevel}
 }
 
-func (expectedErrorHook) Fire(entry *logrus.Entry) error {
+func (ExpectedErrorHook) Fire(entry *logrus.Entry) error {
 	for _, s := range infoErrors {
 		if strings.HasPrefix(entry.Message, s) {
 			entry.Level = logrus.InfoLevel

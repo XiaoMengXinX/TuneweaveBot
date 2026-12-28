@@ -98,7 +98,7 @@ func (a *App) verifyRelease(ctx context.Context, ref provider.Ref, item, src pro
 		if noRecording(err) {
 			return provider.Ref{}, provider.ErrNoResult
 		}
-		return provider.Ref{}, err
+		return provider.Ref{}, &musicFailure{provider: candidate.Provider, cause: err}
 	}
 	delta := durationDelta(t.DurationMS, src.DurationMS)
 	if delta > 3000 {
@@ -132,7 +132,7 @@ func (a *App) verifyRelease(ctx context.Context, ref provider.Ref, item, src pro
 		if noRecording(err) {
 			return provider.Ref{}, provider.ErrNoResult
 		}
-		return provider.Ref{}, err
+		return provider.Ref{}, &musicFailure{provider: ref.Provider, cause: err}
 	}
 	if durationDelta(source.DurationMS, src.DurationMS) > 1000 || !slices.Equal(source.Artists, src.Artists) {
 		return provider.Ref{}, provider.ErrNoResult

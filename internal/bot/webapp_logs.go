@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
 
 type logEntry struct {
@@ -26,9 +28,10 @@ const (
 )
 
 var (
-	// 对应 logging.Formatter 的输出格式："时间 [级别] 消息 (文件:行)"，消息可以跨行
-	logHead   = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[([A-Z]+)\] `)
-	logCaller = regexp.MustCompile(` \(([^()\s]+:\d+)\)$`)
+	// 同一天可能包含升级前后的两种日志。请求 ID 和模块保留在面板消息中。
+	logHead       = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \| ([A-Z]{3}) \| `)
+	legacyLogHead = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[([A-Z]+)\] `)
+	logCaller     = regexp.MustCompile(` \(([^()\s]+:\d+)\)$`)
 )
 
 // logDay 匹配日志文件名中的日期；也用来校验前端传入的日期，避免拼出目录之外的路径。
@@ -94,6 +97,8 @@ func parseLogs(text string) []logEntry {
 	var entries []logEntry
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if m := logHead.FindStringSubmatch(line); m != nil {
+			entries = append(entries, logEntry{Time: m[1], Level: logging.LevelName(m[2]), Message: line[len(m[0]):]})
+		} else if m := legacyLogHead.FindStringSubmatch(line); m != nil {
 			entries = append(entries, logEntry{Time: m[1], Level: m[2], Message: line[len(m[0]):]})
 		} else if len(entries) > 0 {
 			entries[len(entries)-1].Message += "\n" + line

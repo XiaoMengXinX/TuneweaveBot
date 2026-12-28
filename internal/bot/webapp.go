@@ -16,6 +16,7 @@ import (
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
@@ -42,12 +43,13 @@ func (a *App) startWebApp(baseCtx context.Context) (stop func(context.Context) b
 	if err != nil {
 		return nil, err
 	}
+	log := a.log.WithField("module", "webapp")
 	if !webapp.Built() {
-		a.log.Warnln("二进制未包含面板前端，请用 build.sh 构建；面板页面暂不可用")
+		log.Warnln("二进制未包含面板前端，请用 build.sh 构建；面板页面暂不可用")
 	}
 	if host, _, _ := net.SplitHostPort(a.cfg.WebApp.Listen); host != "localhost" {
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			a.log.Warnf("面板服务监听在 %s，本机以外也能直接访问；建议只监听 127.0.0.1，由 cloudflared 或反向代理转发", a.cfg.WebApp.Listen)
+			log.Warnf("面板服务监听在 %s，本机以外也能直接访问；建议只监听 127.0.0.1，由 cloudflared 或反向代理转发", a.cfg.WebApp.Listen)
 		}
 	}
 	a.web.guard = newWebGuard()
@@ -63,13 +65,13 @@ func (a *App) startWebApp(baseCtx context.Context) (stop func(context.Context) b
 	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			a.log.Errorf("面板服务异常退出: %v", err)
+			log.Errorf("面板服务异常退出: %v", err)
 		}
 	}()
-	a.log.Printf("面板服务已启动: %s -> %s", a.cfg.WebApp.Listen, a.cfg.WebApp.URL)
+	log.Printf("面板服务已启动: %s -> %s", a.cfg.WebApp.Listen, a.cfg.WebApp.URL)
 	return func(ctx context.Context) bool {
 		if err := srv.Shutdown(ctx); err != nil {
-			a.log.Warnf("正在关闭剩余面板连接: %v", err)
+			log.Warnf("正在关闭剩余面板连接: %v", err)
 			_ = srv.Close()
 			return false
 		}
@@ -97,7 +99,7 @@ func (a *App) setupWebAppEntry(ctx context.Context) {
 			WebApp: models.WebAppInfo{URL: a.cfg.WebApp.URL},
 		},
 	}); err != nil {
-		a.log.Warnf("设置 Menu Button 失败: %v", err)
+		a.log.WithField("module", "telegram").Warnf("设置 Menu Button 失败: %v", err)
 	}
 }
 
@@ -185,9 +187,10 @@ const (
 // adminOnly 的接口还要求用户在 [bot] admin 中。
 func (a *App) api(adminOnly bool, timeout time.Duration, fn apiFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(logging.WithRequest(r.Context(), "webapp"))
 		defer func() {
 			if rec := recover(); rec != nil {
-				a.log.Errorf("panic: %v\n%s", rec, debug.Stack())
+				a.log.WithContext(r.Context()).Errorf("panic: %v\n%s", rec, debug.Stack())
 				writeError(w, r, http.StatusInternalServerError, msgInternal)
 			}
 		}()
@@ -225,7 +228,7 @@ func (a *App) api(adminOnly bool, timeout time.Duration, fn apiFunc) http.Handle
 				tooManyRequests(w, r, limited.retryAfter)
 				return
 			case !errors.As(err, &apiErr):
-				a.log.Errorf("面板 %s %s: %v", r.Method, r.URL.Path, err)
+				a.log.WithContext(ctx).Errorf("面板 %s %s: %v", r.Method, r.URL.Path, err)
 				apiErr = &apiError{http.StatusInternalServerError, msgInternal}
 			}
 			writeError(w, r, apiErr.Status, apiErr.Text)
@@ -312,15 +315,16 @@ func (a *App) songDTO(s store.SongInfo) songDTO {
 
 // goInflight 在后台执行 fn 并登记为在途任务，重载与退出时等它结束。
 // 由已登记的面板请求或 Telegram handler 调用。
-func (a *App) goInflight(fn func(ctx context.Context)) {
+func (a *App) goInflight(parent context.Context, fn func(ctx context.Context)) {
+	ctx := logging.InheritRequest(a.workCtx, parent)
 	a.inflight.Add(1)
 	go func() {
 		defer a.inflight.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				a.log.Errorf("panic: %v\n%s", r, debug.Stack())
+				a.log.WithContext(ctx).Errorf("panic: %v\n%s", r, debug.Stack())
 			}
 		}()
-		fn(a.workCtx)
+		fn(ctx)
 	}()
 }

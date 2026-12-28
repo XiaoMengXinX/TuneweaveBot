@@ -188,7 +188,7 @@ func TestTaskDrain(t *testing.T) {
 				go func() {
 					result <- a.drain(func(ctx context.Context) bool {
 						// 模拟一个已接收的面板请求在退出期间登记下载。
-						a.goInflight(func(ctx context.Context) {
+						a.goInflight(t.Context(), func(ctx context.Context) {
 							select {
 							case <-ctx.Done():
 								finished <- false
@@ -229,7 +229,7 @@ func TestDrainTimeout(t *testing.T) {
 		a := &App{workCtx: work, log: logrus.New()}
 		release := make(chan struct{})
 		defer close(release)
-		a.goInflight(func(context.Context) { <-release })
+		a.goInflight(t.Context(), func(context.Context) { <-release })
 		start := time.Now()
 		err := a.drain(func(ctx context.Context) bool {
 			<-ctx.Done()

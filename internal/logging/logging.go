@@ -4,69 +4,82 @@ package logging
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm/logger"
 )
 
-type Formatter struct{}
-
-func (f *Formatter) Format(entry *logrus.Entry) ([]byte, error) {
-	ts := time.Now().Local().Format("2006/01/02 15:04:05")
-	return []byte(fmt.Sprintf("%s [%s] %s (%s:%d)\n",
-		ts, strings.ToUpper(entry.Level.String()), entry.Message,
-		filepath.Base(entry.Caller.File), entry.Caller.Line)), nil
+type dailyFileHook struct {
+	mu     sync.Mutex
+	dir    string
+	day    string
+	f      *os.File
+	closed bool
 }
 
-type dailyFileWriter struct {
-	dir string
-	day string
-	f   *os.File
-}
+func (*dailyFileHook) Levels() []logrus.Level { return logrus.AllLevels }
 
-func (w *dailyFileWriter) Write(p []byte) (int, error) {
-	day := time.Now().Local().Format("2006-01-02")
+func (w *dailyFileHook) Fire(entry *logrus.Entry) error {
+	data, err := (Formatter{File: true}).Format(entry)
+	if err != nil {
+		return err
+	}
+	day := entry.Time.Local().Format("2006-01-02")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
 	if w.f == nil || day != w.day {
 		if err := os.MkdirAll(w.dir, 0o755); err != nil {
-			return 0, err
+			return err
 		}
 		f, err := os.OpenFile(filepath.Join(w.dir, day+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if w.f != nil {
 			_ = w.f.Close()
 		}
 		w.f, w.day = f, day
 	}
-	return w.f.Write(p)
+	_, err = w.f.Write(data)
+	return err
 }
 
-// Setup 返回 logger 和重载前关闭文件输出的函数。
-func Setup(level, dir string) (*logrus.Logger, func()) {
+func (w *dailyFileHook) close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	if w.f != nil {
+		_ = w.f.Close()
+	}
+}
+
+// Setup 在写文件前执行级别调整，确保两种输出使用相同的级别。
+func Setup(level, dir string, hooks ...logrus.Hook) (*logrus.Logger, func()) {
 	l := logrus.New()
-	l.SetFormatter(&Formatter{})
+	fd := os.Stdout.Fd()
+	color := os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && (isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd))
+	l.SetFormatter(Formatter{Color: color})
+	l.SetOutput(os.Stdout)
 	l.SetReportCaller(true)
 	lvl, err := logrus.ParseLevel(level)
 	if err != nil {
 		panic(err)
 	}
 	l.SetLevel(lvl)
-	writer := &dailyFileWriter{dir: dir}
-	l.SetOutput(io.MultiWriter(os.Stdout, writer))
-	return l, func() {
-		// logrus 串行执行写入和 SetOutput，切换后旧任务的日志只写到终端。
-		l.SetOutput(os.Stdout)
-		if writer.f != nil {
-			_ = writer.f.Close()
-		}
+	for _, hook := range hooks {
+		l.AddHook(hook)
 	}
+	file := &dailyFileHook{dir: dir}
+	l.AddHook(file)
+	return l, file.close
 }
 
 // debug 记录全部 SQL，info 仅记录慢查询和错误
@@ -97,19 +110,19 @@ func (g *gormLogger) LogMode(level logger.LogLevel) logger.Interface {
 
 func (g *gormLogger) Info(ctx context.Context, msg string, args ...any) {
 	if g.level >= logger.Info {
-		g.log.Infof(msg, args...)
+		g.log.WithContext(ctx).WithField("module", "sql").Infof(msg, args...)
 	}
 }
 
 func (g *gormLogger) Warn(ctx context.Context, msg string, args ...any) {
 	if g.level >= logger.Warn {
-		g.log.Warnf(msg, args...)
+		g.log.WithContext(ctx).WithField("module", "sql").Warnf(msg, args...)
 	}
 }
 
 func (g *gormLogger) Error(ctx context.Context, msg string, args ...any) {
 	if g.level >= logger.Error {
-		g.log.Errorf(msg, args...)
+		g.log.WithContext(ctx).WithField("module", "sql").Errorf(msg, args...)
 	}
 }
 
@@ -126,13 +139,13 @@ func (g *gormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	switch {
 	case err != nil && g.level >= logger.Error && !errors.Is(err, logger.ErrRecordNotFound):
 		sql, rows := fc()
-		g.log.Errorf("SQL 错误: %v [%.3fms] [rows:%v] %s", err, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
+		g.log.WithContext(ctx).WithField("module", "sql").Errorf("SQL 错误: %v [%.3fms] [rows:%v] %s", err, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
 	case elapsed > g.slowThreshold && g.level >= logger.Warn:
 		sql, rows := fc()
-		g.log.Warnf("慢 SQL >= %v [%.3fms] [rows:%v] %s", g.slowThreshold, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
+		g.log.WithContext(ctx).WithField("module", "sql").Warnf("慢 SQL >= %v [%.3fms] [rows:%v] %s", g.slowThreshold, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
 	case g.level >= logger.Info:
 		sql, rows := fc()
-		g.log.Infof("SQL [%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
+		g.log.WithContext(ctx).WithField("module", "sql").Infof("SQL [%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)
 	}
 }
 

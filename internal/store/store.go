@@ -98,6 +98,10 @@ func (s *Store) Close() error {
 	return sqlDB.Close()
 }
 
+func (s *Store) WithContext(ctx context.Context) *Store {
+	return &Store{db: s.db.WithContext(ctx)}
+}
+
 // GetByRef 按 (provider, track_id) 查询缓存（自动过滤软删除行）
 func (s *Store) GetByRef(provider, trackID string) (SongInfo, bool) {
 	var songInfo SongInfo

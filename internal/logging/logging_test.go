@@ -2,10 +2,14 @@ package logging_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -55,5 +59,85 @@ func TestReloadClosesFileOutput(t *testing.T) {
 	}
 	if !strings.Contains(logs, "before reload") || !strings.Contains(logs, "after reload") || strings.Contains(logs, "late message") {
 		t.Fatalf("日志内容 = %q", logs)
+	}
+}
+
+func TestRequestOutputs(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NO_COLOR", "1")
+	l, closeLog := logging.Setup("info", dir)
+	var terminal bytes.Buffer
+	l.SetOutput(&terminal)
+	ts := time.Date(2026, 12, 28, 1, 2, 3, 456000000, time.Local)
+	ctx, cancel := context.WithCancel(logging.WithRequest(t.Context(), "webapp"))
+	l.WithTime(ts).WithContext(ctx).Info("开始")
+	bg := logging.InheritRequest(t.Context(), ctx)
+	cancel()
+	if bg.Err() != nil {
+		t.Fatal("request cancellation interrupted background task")
+	}
+	l.WithTime(ts).WithContext(bg).WithField("plugin", "kuwo").WithError(errors.New("timeout")).Warn("读取失败")
+	l.WithTime(ts).Info("重载")
+	closeLog()
+	want := "2026-12-28 01:02:03.456 | INF | webapp       | 开始\n" +
+		"2026-12-28 01:02:03.456 | WRN | kuwo         | 读取失败：timeout\n" +
+		"2026-12-28 01:02:03.456 | INF | core         | 重载\n"
+	if terminal.String() != want {
+		t.Errorf("terminal: %q", terminal.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "2026-12-28.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := regexp.MustCompile(`(?m)^2026-12-28 01:02:03\.456 \| (?:INF|WRN) \| ([a-f0-9]{6}|------) \| .+ \(logging_test\.go:\d+\)$`).FindAllStringSubmatch(string(data), -1)
+	if len(ids) != 3 || ids[0][1] == "------" || ids[0][1] != ids[1][1] || ids[2][1] != "------" || !bytes.Contains(data, []byte("kuwo         | 读取失败：timeout")) || bytes.Contains(data, []byte("\x1b")) {
+		t.Errorf("file: %q", data)
+	}
+}
+
+func TestColorOutput(t *testing.T) {
+	var buf bytes.Buffer
+	l := logrus.New()
+	l.SetFormatter(logging.Formatter{Color: true})
+	l.SetOutput(&buf)
+	l.WithContext(logging.WithRequest(t.Context(), "telegram")).WithField("plugin", "youtubemusic").Info("消息")
+	if !strings.Contains(buf.String(), "\x1b[92mINF") || !strings.HasSuffix(buf.String(), "youtubemusic\x1b[90m | \x1b[0m消息\n") {
+		t.Fatalf("terminal: %q", buf.String())
+	}
+}
+
+func TestSongSQLRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	l := logrus.New()
+	l.SetFormatter(logging.Formatter{File: true})
+	l.SetOutput(&buf)
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"), logging.GormLogger(l, "debug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	buf.Reset()
+	ctx := logging.WithRequest(t.Context(), "telegram")
+	l.WithContext(ctx).Info("lookup")
+	songs := st.WithContext(ctx)
+	song := store.SongInfo{Provider: "demo", TrackID: "123"}
+	if err := songs.Save(&song); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := songs.GetByRef("demo", "123"); !ok {
+		t.Fatal("missing song")
+	}
+	if err := songs.RecordRequest(1, 2, song.ID, "message"); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) < 4 {
+		t.Fatalf("missing SQL log: %s", &buf)
+	}
+	id := strings.Split(lines[0], " | ")[2]
+	for _, line := range lines[1:] {
+		if id == "------" || !strings.Contains(line, " | "+id+" | sql ") {
+			t.Fatalf("missing request id: %s", line)
+		}
 	}
 }

@@ -34,9 +34,9 @@ func (a *App) handleGuest(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		GuestQueryID: m.GuestQueryID,
 		Result:       result,
 	}); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	} else if song.FileID != "" {
-		a.recordRequest(messageOrigin(m, sourceGuest), song)
+		a.recordRequest(ctx, messageOrigin(m, sourceGuest), song)
 	}
 }
 
@@ -51,14 +51,14 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 	if ref.Sub != "" {
 		resolved, err := a.providers.Canonicalize(ctx, *ref)
 		if err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 			return guestArticle(a.providerDisplay(ref.Provider), render.FetchInfoFailed, nil), store.SongInfo{}
 		}
 		canonical = resolved
 	}
 
 	// 没有 file_id 的记录只有元数据，同样需要下载
-	songInfo, _ := a.store.GetByRef(canonical.Provider, canonical.ID)
+	songInfo, _ := a.store.WithContext(ctx).GetByRef(canonical.Provider, canonical.ID)
 	if chatID := a.cacheChat.Load(); songInfo.FileID == "" && chatID != 0 && a.canFetch(canonical.Provider) {
 		var err error
 		// display 也用规范歌曲，让发送的按钮与缓存链接一致（均指向规范歌曲）
@@ -68,7 +68,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 			status: func(string) error { return nil },
 		})
 		if err != nil {
-			a.log.Errorln(err)
+			a.logMusicError(ctx, err)
 		}
 	}
 	if songInfo.FileID != "" {
@@ -82,7 +82,7 @@ func (a *App) guestMusic(ctx context.Context, m *models.Message) (models.InlineQ
 		// 只取展示元数据，避免为未缓存歌曲解析下载地址
 		summary, err := a.providers.Metadata(ctx, canonical)
 		if err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		} else if summary != nil {
 			text = render.GuestMusicResult(summary.Title, textx.JoinNames(summary.Artists), summary.Album)
 		}
@@ -108,12 +108,12 @@ func (a *App) guestRecognize(ctx context.Context, voice *models.Voice) models.In
 	}
 
 	text := render.RecognizeSuccess
-	if info, ok := a.store.GetByRef(ref.Provider, ref.ID); ok {
+	if info, ok := a.store.WithContext(ctx).GetByRef(ref.Provider, ref.ID); ok {
 		text = render.RecognizeResult(info.SongName, info.SongArtists, info.SongAlbum)
 	} else if summary, err := a.providers.Metadata(ctx, *ref); err != nil {
 		// 空结果不算错误，保持识别成功文案
 		if !errors.Is(err, provider.ErrNotFound) {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	} else if summary != nil {
 		text = render.RecognizeResult(summary.Title, textx.JoinNames(summary.Artists), summary.Album)

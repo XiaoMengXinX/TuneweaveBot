@@ -14,6 +14,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"github.com/robfig/cron/v3"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/selfupdate"
@@ -71,13 +72,13 @@ func (a *App) watchUpdates(ctx context.Context) {
 	}
 	sched, err := cron.ParseStandard(a.cfg.Bot.UpdateCron)
 	if err != nil {
-		a.log.Errorf("update_cron 不合法: %v", err)
+		a.log.WithContext(ctx).Errorf("update_cron 不合法: %v", err)
 		return
 	}
 	for ctx.Err() == nil {
 		next := sched.Next(time.Now())
 		if next.IsZero() {
-			a.log.Warnf("update_cron %q 没有可执行的日期，停止检查更新", a.cfg.Bot.UpdateCron)
+			a.log.WithContext(ctx).Warnf("update_cron %q 没有可执行的日期，停止检查更新", a.cfg.Bot.UpdateCron)
 			return
 		}
 		timer := time.NewTimer(time.Until(next))
@@ -97,12 +98,12 @@ type updateRestart struct{ update *selfupdate.Update }
 func (*updateRestart) Error() string { return "restart for bot update" }
 func (*updateRestart) Unwrap() error { return ErrReload }
 
-func (a *App) installBotUpdate(release *selfupdate.Release, adminID int64) error {
-	ctx, cancel := context.WithTimeout(a.workCtx, updateApplyTimeout)
+func (a *App) installBotUpdate(ctx context.Context, release *selfupdate.Release, adminID int64) error {
+	ctx, cancel := context.WithTimeout(logging.InheritRequest(a.workCtx, ctx), updateApplyTimeout)
 	defer cancel()
 	u, err := release.Prepare(ctx)
 	if err != nil {
-		a.log.Warnf("更新主程序 %s 失败: %v", release.Version, err)
+		a.log.WithContext(ctx).Warnf("更新主程序 %s 失败: %v", release.Version, err)
 		return err
 	}
 	restart := &updateRestart{update: u}
@@ -111,14 +112,14 @@ func (a *App) installBotUpdate(release *selfupdate.Release, adminID int64) error
 		u.Discard()
 		return errors.New("Bot 正在重载，请稍后重试")
 	}
-	a.log.Infof("管理员 %d 确认更新主程序到 %s，文件校验通过", adminID, u.Version)
+	a.log.WithContext(ctx).Infof("管理员 %d 确认更新主程序到 %s，文件校验通过", adminID, u.Version)
 	return nil
 }
 
 func (a *App) notifyUpdates(ctx context.Context) {
 	c := a.checkUpdates(ctx)
 	if c.err != nil {
-		a.log.Warnf("检查更新失败: %v", c.err)
+		a.log.WithContext(ctx).Warnf("检查更新失败: %v", c.err)
 	}
 	if !c.available() {
 		return
@@ -131,7 +132,7 @@ func (a *App) notifyUpdates(ctx context.Context) {
 			ParseMode:   models.ParseModeHTML,
 			ReplyMarkup: markup,
 		}); err != nil {
-			a.log.Warnf("向管理员 %d 发送更新通知失败: %v", adminID, err)
+			a.log.WithContext(ctx).Warnf("向管理员 %d 发送更新通知失败: %v", adminID, err)
 		}
 	}
 }
@@ -140,7 +141,7 @@ func (a *App) handleCheckUpdate(ctx context.Context, tg *tgb.Bot, update *models
 	m := update.Message
 	status, err := a.reply(ctx, m, render.CheckingUpdates)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	c := a.checkUpdates(ctx)
@@ -157,7 +158,7 @@ func (a *App) handleCheckUpdate(ctx context.Context, tg *tgb.Bot, update *models
 		text = render.NoUpdates
 	}
 	if err := a.editMessage(ctx, m.Chat.ID, status.ID, text, markup); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -225,7 +226,7 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 			_, err = a.sendMessage(ctx, query.From.ID, text, 0)
 		}
 		if err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 
@@ -244,7 +245,7 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 				MessageID:   msg.ID,
 				ReplyMarkup: emptyKeyboard(),
 			}); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 		}
 		return
@@ -252,7 +253,7 @@ func (a *App) handleCallbackUpdate(ctx context.Context, tg *tgb.Bot, update *mod
 	a.answerCallback(ctx, query.ID, "")
 	if offer.bot != nil {
 		report(render.UpdatingBot)
-		if err := a.installBotUpdate(offer.bot, query.From.ID); err != nil {
+		if err := a.installBotUpdate(ctx, offer.bot, query.From.ID); err != nil {
 			report(render.BotUpdateFailed)
 		} else {
 			report(render.BotRestarting(offer.bot.Version))
@@ -294,9 +295,9 @@ func (a *App) applyUpdates(ctx context.Context, names []string) []updateResult {
 		u, err := a.plugins.ApplyUpdate(applyCtx, name)
 		switch {
 		case err == nil:
-			a.log.Infof("插件 %s 已更新到 %s（%s）", name, u.Latest.Version, u.Latest.BuildTime)
+			a.log.WithContext(ctx).Infof("插件 %s 已更新到 %s（%s）", name, u.Latest.Version, u.Latest.BuildTime)
 		case !errors.Is(err, plugin.ErrUpToDate):
-			a.log.Errorf("更新插件 %s 失败: %v", name, err)
+			a.log.WithContext(ctx).Errorf("更新插件 %s 失败: %v", name, err)
 		}
 		results = append(results, updateResult{name: name, update: u, err: err})
 	}
@@ -310,7 +311,7 @@ func (a *App) notifyRollbacks(ctx context.Context) {
 			render.PluginVersion(rb.Version, rb.BuildTime), rb.Err.Error())
 		for _, adminID := range a.cfg.Bot.Admin {
 			if _, err := a.sendMessage(ctx, adminID, text, 0); err != nil {
-				a.log.Warnf("向管理员 %d 发送插件回滚通知失败: %v", adminID, err)
+				a.log.WithContext(ctx).Warnf("向管理员 %d 发送插件回滚通知失败: %v", adminID, err)
 			}
 		}
 	}

@@ -53,7 +53,7 @@ func (a *App) setupCommands(ctx context.Context, tg *tgb.Bot) {
 		Commands: userCommands,
 		Scope:    &models.BotCommandScopeDefault{},
 	}); err != nil {
-		a.log.Warnf("注册指令菜单失败: %v", err)
+		a.log.WithField("module", "telegram").Warnf("注册指令菜单失败: %v", err)
 	}
 
 	adminCommands := append(append([]models.BotCommand{}, userCommands...), adminOnly...)
@@ -62,7 +62,7 @@ func (a *App) setupCommands(ctx context.Context, tg *tgb.Bot) {
 			Commands: adminCommands,
 			Scope:    &models.BotCommandScopeChat{ChatID: adminID},
 		}); err != nil {
-			a.log.Warnf("注册管理员指令失败 (chat %d): %v（该管理员可能尚未与 bot 私聊过，私聊一次后重启即可）", adminID, err)
+			a.log.WithField("module", "telegram").Warnf("注册管理员指令失败 (chat %d): %v（该管理员可能尚未与 bot 私聊过，私聊一次后重启即可）", adminID, err)
 		}
 	}
 }

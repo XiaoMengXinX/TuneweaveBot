@@ -11,6 +11,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/config"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/plugin"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 )
@@ -59,7 +60,7 @@ func (a *App) handlePlugin(ctx context.Context, tg *tgb.Bot, update *models.Upda
 		})
 		if index < 0 {
 			if _, err := a.reply(ctx, m, render.PluginNotFound(name)); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 			return
 		}
@@ -69,7 +70,7 @@ func (a *App) handlePlugin(ctx context.Context, tg *tgb.Bot, update *models.Upda
 		ChatID: m.Chat.ID, Text: text, ParseMode: models.ParseModeHTML, ReplyMarkup: keyboard,
 		ReplyParameters: &models.ReplyParameters{MessageID: m.ID, AllowSendingWithoutReply: true},
 	}); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -162,8 +163,8 @@ func (a *App) handleCallbackPlugin(ctx context.Context, tg *tgb.Bot, update *mod
 		text, keyboard = a.pluginPage(items, action, index)
 	case "auth_check=true", "auth_check=false", "auth_notify=true", "auth_notify=false":
 		key, value, _ := strings.Cut(action, "=")
-		if err := a.setPluginAuth(items[index].Name, key, value == "true", q.From.ID); err != nil {
-			a.log.WithError(err).Warn("保存登录设置失败")
+		if err := a.setPluginAuth(ctx, items[index].Name, key, value == "true", q.From.ID); err != nil {
+			a.log.WithContext(ctx).WithError(err).Warn("保存登录设置失败")
 			text = "保存登录设置失败，请检查配置或稍后重试。"
 		} else {
 			text, keyboard = a.pluginPage(a.pluginStatuses(), "detail", index)
@@ -171,7 +172,7 @@ func (a *App) handleCallbackPlugin(ctx context.Context, tg *tgb.Bot, update *mod
 	case "enable", "disable":
 		name := items[index].Name
 		if err := a.setPluginEnabled(ctx, name, action == "enable", q.From.ID); err != nil {
-			a.log.WithError(err).Warn("更改插件状态失败")
+			a.log.WithContext(ctx).WithError(err).Warn("更改插件状态失败")
 			text = "插件设置失败，请检查配置或稍后重试。发送 /plugin 重新查看。"
 		} else {
 			text = fmt.Sprintf("已保存 <code>%s</code> 的设置，当前任务完成后重载。", render.Escape(name))
@@ -180,7 +181,7 @@ func (a *App) handleCallbackPlugin(ctx context.Context, tg *tgb.Bot, update *mod
 		return
 	}
 	if err := a.editMessage(ctx, msg.Chat.ID, msg.ID, text, keyboard); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -211,13 +212,13 @@ func (a *App) setPluginEnabled(ctx context.Context, name string, enabled bool, u
 		if err := config.SetPluginBool(a.cfgPath, section, "enabled", enabled); err != nil {
 			return err
 		}
-		a.log.Printf("管理员 %d 设置插件 %s enabled = %t", userID, name, enabled)
+		a.log.WithContext(ctx).Printf("管理员 %d 设置插件 %s enabled = %t", userID, name, enabled)
 		return nil
 	})
 }
 
 // 登录开关只影响宿主，保存后即时生效，不中断当前登录或下载。
-func (a *App) setPluginAuth(name, key string, enabled bool, userID int64) error {
+func (a *App) setPluginAuth(ctx context.Context, name, key string, enabled bool, userID int64) error {
 	if key != "auth_check" && key != "auth_notify" {
 		return badRequest(msgBadRequest)
 	}
@@ -246,12 +247,12 @@ func (a *App) setPluginAuth(name, key string, enabled bool, userID int64) error 
 	a.cfg.Plugins.Settings[section] = settings
 	notice := a.updateLoginNotice(name, w)
 	a.warnMu.Unlock()
-	a.log.Printf("管理员 %d 设置插件 %s %s = %t", userID, name, key, enabled)
+	a.log.WithContext(ctx).Printf("管理员 %d 设置插件 %s %s = %t", userID, name, key, enabled)
 	if notice != nil {
 		go notice()
 	}
 	if recheck {
-		a.goInflight(func(context.Context) { a.checkCredential(a.pollCtx, name) })
+		a.goInflight(ctx, func(ctx context.Context) { a.checkCredential(logging.InheritRequest(a.pollCtx, ctx), name) })
 	}
 	return nil
 }

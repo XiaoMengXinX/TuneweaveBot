@@ -36,7 +36,7 @@ func (a *ProviderAdapter) match(ctx context.Context, input map[string]string) (*
 	}
 	if err := a.plugin.call(ctx, "provider.match", input, nil, &out); err != nil {
 		// 匹配失败与出错需要区分：出错时记录日志，否则会被当成"不是链接"而无从排查
-		a.plugin.runtime.log.WithField("plugin", a.plugin.manifest.Name).Warnf("provider.match 失败: %v", err)
+		a.plugin.runtime.log.WithContext(ctx).WithField("plugin", a.plugin.manifest.Name).Warnf("provider.match 失败: %v", err)
 		return nil, false
 	}
 	if out.Ref == nil {

@@ -182,7 +182,7 @@ func TestWatchUpload(t *testing.T) {
 		return nil
 	}
 	a := &App{}
-	progress, stop := a.watchUpload(status, store.SongInfo{SongName: "晴天", FileExt: "flac"}, 20*time.Millisecond)
+	progress, stop := a.watchUpload(t.Context(), status, store.SongInfo{SongName: "晴天", FileExt: "flac"}, 20*time.Millisecond)
 	progress(10<<20, 40<<20)
 	time.Sleep(50 * time.Millisecond)
 	progress(40<<20, 40<<20)
@@ -208,7 +208,7 @@ func TestWatchUpload(t *testing.T) {
 func TestWatchUploadShowsFirstFrameImmediately(t *testing.T) {
 	shown := make(chan string, 1)
 	a := &App{}
-	progress, stop := a.watchUpload(func(s string) error {
+	progress, stop := a.watchUpload(t.Context(), func(s string) error {
 		shown <- s
 		return nil
 	}, store.SongInfo{SongName: "散歩道"}, time.Hour)

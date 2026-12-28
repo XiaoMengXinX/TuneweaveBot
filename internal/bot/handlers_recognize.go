@@ -22,26 +22,26 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 	m := update.Message
 	if m.ReplyToMessage == nil {
 		if _, err := a.reply(ctx, m, render.ReplyVoiceFirst); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 	voice := m.ReplyToMessage
 	if voice.Voice == nil {
 		if _, err := a.reply(ctx, voice, render.ReplyVoiceFirst); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 
 	status, err := a.reply(ctx, voice, render.Recognizing)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	setStatus := func(text string) {
 		if err := a.editMessage(ctx, voice.Chat.ID, status.ID, text, nil); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 
@@ -54,7 +54,7 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 	keyboard := linkKeyboard(a.providerDisplay(ref.Provider), a.refLink(*ref))
 	showResult := func(text string) {
 		if err := a.editMessage(ctx, voice.Chat.ID, status.ID, text, keyboard); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 	shown := false
@@ -64,7 +64,7 @@ func (a *App) handleRecognize(ctx context.Context, tg *tgb.Bot, update *models.U
 		showResult(render.RecognizeResult(info.SongName, info.SongArtists, info.SongAlbum))
 		shown = true
 	}); err != nil {
-		a.log.Errorln(err)
+		a.logMusicError(ctx, err)
 	}
 	if !shown {
 		showResult(render.RecognizeSuccess)
@@ -83,7 +83,7 @@ func (a *App) recognizeVoice(ctx context.Context, voice *models.Voice) (*provide
 
 	audio, err := a.readVoice(ctx, voice)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return nil, render.RecognizeReadFailed
 	}
 	var lastErr error
@@ -97,7 +97,7 @@ func (a *App) recognizeVoice(ctx context.Context, voice *models.Voice) (*provide
 		}
 	}
 	if lastErr != nil {
-		a.log.Errorln(lastErr)
+		a.log.WithContext(ctx).Errorln(lastErr)
 		return nil, render.RecognizeFailed
 	}
 	return nil, render.RecognizeNoResult

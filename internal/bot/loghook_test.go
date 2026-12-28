@@ -2,10 +2,13 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
 
 func TestExpectedErrorHook(t *testing.T) {
@@ -24,10 +27,48 @@ func TestExpectedErrorHook(t *testing.T) {
 		var buf bytes.Buffer
 		log := logrus.New()
 		log.SetOutput(&buf)
-		log.AddHook(expectedErrorHook{})
+		log.AddHook(ExpectedErrorHook{})
 		log.Errorln(tt.msg)
 		if !strings.Contains(buf.String(), tt.want) {
 			t.Errorf("%q logged as %q, want %s", tt.msg, buf.String(), tt.want)
 		}
+	}
+}
+
+func TestRequestLogLevels(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	dir := t.TempDir()
+	log, closeLog := logging.Setup("debug", dir, ExpectedErrorHook{})
+	var terminal bytes.Buffer
+	log.SetOutput(&terminal)
+	a := &App{log: log, workCtx: t.Context()}
+	ctx := logging.WithRequest(t.Context(), "webapp")
+	log.WithContext(ctx).Info("开始")
+	a.goInflight(ctx, func(bg context.Context) {
+		log.WithContext(bg).WithField("plugin", "kuwo").Error("TOPIC_CLOSED")
+	})
+	a.inflight.Wait()
+	closeLog()
+	if !strings.Contains(terminal.String(), " | WRN | kuwo         | TOPIC_CLOSED") {
+		t.Fatalf("terminal: %q", terminal.String())
+	}
+	days, err := logDays(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []logEntry
+	for _, day := range days {
+		dayLogs, err := readLogs(dir, day, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, dayLogs...)
+	}
+	if len(entries) != 2 || entries[0].Level != "WARNING" || entries[1].Level != "INFO" {
+		t.Fatalf("entries: %+v", entries)
+	}
+	id, _, ok := strings.Cut(entries[0].Message, " | ")
+	if !ok || id == "------" || !strings.HasPrefix(entries[1].Message, id+" | webapp") || strings.Contains(terminal.String(), id) {
+		t.Fatalf("entries: %+v, terminal: %q", entries, terminal.String())
 	}
 }

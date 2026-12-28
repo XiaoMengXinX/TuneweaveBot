@@ -54,7 +54,7 @@ func (a *App) captureToken(ctx context.Context, m *models.Message) bool {
 		ChatID:    m.Chat.ID,
 		MessageID: m.ID,
 	}); err != nil {
-		a.log.Warnf("删除 token 消息失败: %v", err)
+		a.log.WithContext(ctx).Warnf("删除 token 消息失败: %v", err)
 	}
 	return true
 }

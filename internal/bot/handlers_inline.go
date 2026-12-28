@@ -33,7 +33,7 @@ func (a *App) handleInline(ctx context.Context, tg *tgb.Bot, update *models.Upda
 		}
 	}
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -56,7 +56,7 @@ func (a *App) answerInlineMusic(ctx context.Context, query *models.InlineQuery, 
 		lookup, err = a.providers.Canonicalize(ctx, ref)
 	}
 	if err == nil {
-		if songInfo, ok := a.store.GetByRef(lookup.Provider, lookup.ID); ok && songInfo.FileID != "" && songInfo.SongName != "" {
+		if songInfo, ok := a.store.WithContext(ctx).GetByRef(lookup.Provider, lookup.ID); ok && songInfo.FileID != "" && songInfo.SongName != "" {
 			return a.answerInline(ctx, query.ID, []models.InlineQueryResult{a.cachedMusicResult(id, songInfo, nil)}, 3600, nil)
 		}
 	}
@@ -106,7 +106,7 @@ func (a *App) answerInlineSearch(ctx context.Context, query *models.InlineQuery)
 	items, err := a.searchTracks(ctx, "", keyword)
 	items = items[:min(len(items), inlineSearchLimit)]
 	if len(items) == 0 {
-		text := a.searchFeedback("", err)
+		text := a.searchFeedback(ctx, "", err)
 		return a.answerInline(ctx, query.ID, []models.InlineQueryResult{
 			&models.InlineQueryResultArticle{
 				ID:                  fmt.Sprintf("%d", randomID),

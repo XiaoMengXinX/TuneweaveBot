@@ -81,7 +81,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 		Headers:  in.Headers,
 		Policy:   fetch.Policy{ForceMultiThread: true},
 		OnHTTPError: func(host string, status int, ranged bool) {
-			s.log.Warnf("%s media.download GET %s 返回 HTTP %d，分片=%t", s.plugin, host, status, ranged)
+			s.logger(ctx).Warnf("media.download GET %s 返回 HTTP %d，分片=%t", host, status, ranged)
 		},
 	}
 	if err := s.downloader.DownloadMusic(ctx, req, onProgress); err != nil {
@@ -95,7 +95,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if err != nil {
 		return nil, err
 	}
-	s.logDebug("%s media.download GET %s 完成，%d 字节，耗时 %s", s.plugin, u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
+	s.logger(ctx).Debugf("media.download GET %s 完成，%d 字节，耗时 %s", u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
 	return &mediaDownloadResponse{
 		Path: ScratchMount + "/" + fileName,
 		Size: info.Size(),

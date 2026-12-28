@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 )
 
@@ -142,10 +143,10 @@ func (a *App) searchProvider(ctx context.Context, key searchCacheKey) ([]provide
 			return items, nil
 		}
 		version := a.loginVersion(key.provider)
-		items, _, err := a.providers.SearchLocale(a.workCtx, key.provider, key.keyword, searchFetchLimit, 0, key.locale)
+		items, _, err := a.providers.SearchLocale(logging.InheritRequest(a.workCtx, ctx), key.provider, key.keyword, searchFetchLimit, 0, key.locale)
 		if err != nil {
 			if errors.Is(err, provider.ErrAuthRequired) {
-				a.setLoginStatus(key.provider, false, version)
+				a.setLoginStatus(ctx, key.provider, false, version)
 			}
 			return nil, err
 		}

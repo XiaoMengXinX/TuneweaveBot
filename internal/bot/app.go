@@ -122,8 +122,6 @@ func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *
 	pollCtx, stopPolling := context.WithCancelCause(stopCtx)
 	defer stopPolling(nil)
 
-	log.AddHook(expectedErrorHook{})
-
 	plugins, err := plugin.Load(pollCtx, pluginConfig(cfg, cacheDir), st, log, client)
 	if err != nil {
 		return RunResult{}, err
@@ -178,7 +176,7 @@ func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *
 		tgb.WithErrorsHandler(func(err error) {
 			// 停止或重载时中断的轮询请求不是错误
 			if pollCtx.Err() == nil {
-				log.Errorf("telegram: %v", err)
+				log.WithField("module", "telegram").Error(err)
 			}
 		}),
 	}
@@ -190,7 +188,7 @@ func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *
 			}
 			raw, _ := args[0].(string)
 			if i := strings.LastIndexByte(raw, '/'); i >= 0 {
-				log.Debugf("Telegram Bot API %s", raw[i+1:])
+				log.WithField("module", "telegram").Debugf("Telegram Bot API %s", raw[i+1:])
 			}
 		}))
 	}
@@ -207,7 +205,7 @@ func Run(ctx, stopCtx context.Context, cfg *config.Config, cfgPath string, log *
 	}
 	a.me = me
 	a.usernames = botUsernames(pollCtx, tg, me)
-	log.Printf("%s 验证成功，用户名: @%s", me.Username, strings.Join(a.usernames, ", @"))
+	log.WithField("module", "telegram").Printf("%s 验证成功，用户名: @%s", me.Username, strings.Join(a.usernames, ", @"))
 
 	a.registerHandlers(tg)
 	a.setupCommands(pollCtx, tg)

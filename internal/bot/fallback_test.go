@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -8,9 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/semaphore"
 	"gorm.io/gorm/logger"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
@@ -86,7 +89,7 @@ func TestLoginFallback(t *testing.T) {
 	if cached, ok := a.cachedSearch(src.Name(), "query"); !ok || cached[0].Provider != dst.Name() {
 		t.Fatal("panel cache did not switch to alternate")
 	}
-	a.setLoginStatus(src.Name(), true, 0)
+	a.setLoginStatus(t.Context(), src.Name(), true, 0)
 	if cached, ok := a.cachedSearch(src.Name(), "query"); !ok || cached[0].Provider != src.Name() {
 		t.Fatal("original cache unavailable after login")
 	}
@@ -95,6 +98,38 @@ func TestLoginFallback(t *testing.T) {
 	}
 	if _, err := a.searchTracks(ctx, src.Name(), "limited"); !errors.Is(err, provider.ErrRateLimited) {
 		t.Fatal("rate limits must be reported separately")
+	}
+
+	if _, ok, err := a.store.DeleteByRef(dst.Name(), "correct"); !ok || err != nil {
+		t.Fatalf("clear alternate cache: %v", err)
+	}
+	dst.resolveFn = func(context.Context, provider.Ref) (*provider.Track, error) {
+		return nil, errors.New("alternate failure")
+	}
+	ctx = logging.WithRequest(ctx, "telegram")
+	err = a.processMusic(ctx, ref, musicTarget{chatID: 42}, nil)
+	if err == nil || !strings.Contains(err.Error(), "alternate failure") {
+		t.Fatalf("expected alternate failure: %v", err)
+	}
+	var buf bytes.Buffer
+	a.log.SetLevel(logrus.ErrorLevel)
+	a.log.SetOutput(&buf)
+	a.log.SetFormatter(logging.Formatter{})
+	a.logMusicError(ctx, err)
+	original.Title = "Uncached"
+	dst.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
+		return nil, 0, provider.ErrRateLimited
+	}
+	_, err = a.matchFallback(ctx, provider.Ref{Provider: src.Name(), ID: "uncached"}, dst.Name())
+	if !errors.Is(err, provider.ErrRateLimited) {
+		t.Fatalf("expected alternate search failure: %v", err)
+	}
+	a.logMusicError(ctx, err)
+	a.logMusicError(ctx, errors.New("send failed"))
+	logs := strings.Join(strings.Fields(buf.String()), " ")
+	if !strings.Contains(logs, "| alternate | alternate failure") || !strings.Contains(logs, "| alternate | "+provider.ErrRateLimited.Error()) ||
+		!strings.Contains(logs, "| telegram | send failed") {
+		t.Fatalf("incorrect module: %s", &buf)
 	}
 }
 

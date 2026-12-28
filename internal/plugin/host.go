@@ -104,7 +104,7 @@ func (r *Runtime) hostCall(ctx context.Context, m api.Module, namePtr, nameLen, 
 
 // hostRead 是导入到插件的 host.read 实现：把流中的字节直接读进插件内存，
 // 返回读到的字节数，0 表示流结束，-1 表示出错。
-func (r *Runtime) hostRead(_ context.Context, m api.Module, stream, bufPtr, bufCap uint32) int32 {
+func (r *Runtime) hostRead(ctx context.Context, m api.Module, stream, bufPtr, bufCap uint32) int32 {
 	rawState, ok := r.states.Load(m.Name())
 	if !ok {
 		return -1
@@ -114,7 +114,7 @@ func (r *Runtime) hostRead(_ context.Context, m api.Module, stream, bufPtr, bufC
 	if !ok {
 		return -1
 	}
-	n, err := state.readStream(stream, buf)
+	n, err := state.readStream(ctx, stream, buf)
 	if err != nil {
 		return -1
 	}
@@ -216,7 +216,7 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 
 	switch name {
 	case "log":
-		s.logf(in.Level, in.Message)
+		s.logf(ctx, in.Level, in.Message)
 		return okResponse(struct{}{})
 
 	case "stream.close":
@@ -262,11 +262,11 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 		}
 		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL)
 		if err != nil {
-			s.log.Warnf("%s HTTP GET %s 媒体探测失败，原因 %s", s.plugin, u.Host, fetch.HTTPErrorReason(err))
+			s.logger(ctx).Warnf("HTTP GET %s 媒体探测失败，原因 %s", u.Host, fetch.HTTPErrorReason(err))
 			return nil, errors.New("media probe failed")
 		}
 		if status >= http.StatusBadRequest {
-			s.log.Warnf("%s HTTP GET %s 媒体探测返回 %d", s.plugin, u.Host, status)
+			s.logger(ctx).Warnf("HTTP GET %s 媒体探测返回 %d", u.Host, status)
 		}
 		return okResponse(map[string]any{"status": status, "prefix": prefix})
 
@@ -310,8 +310,12 @@ func okResponse(data any) ([]byte, error) {
 	return json.Marshal(response{OK: true, Data: data})
 }
 
-func (s *instanceState) logf(level, message string) {
-	entry := s.log.WithField("plugin", s.plugin)
+func (s *instanceState) logger(ctx context.Context) *logrus.Entry {
+	return s.log.WithContext(ctx).WithField("plugin", s.plugin)
+}
+
+func (s *instanceState) logf(ctx context.Context, level, message string) {
+	entry := s.logger(ctx)
 	switch strings.ToLower(level) {
 	case "debug":
 		entry.Debug(message)
@@ -322,10 +326,6 @@ func (s *instanceState) logf(level, message string) {
 	default:
 		entry.Info(message)
 	}
-}
-
-func (s *instanceState) logDebug(format string, args ...any) {
-	s.log.WithField("plugin", s.plugin).Debugf(format, args...)
 }
 
 // logURL 去掉 query 与 fragment 后用于日志，避免记录 token 等参数。
@@ -405,14 +405,14 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err
 		}
-		s.log.Warnf("%s HTTP %s %s 请求失败，耗时 %s，原因 %s", s.plugin, req.Method, u.Host, time.Since(start).Round(time.Millisecond), fetch.HTTPErrorReason(err))
+		s.logger(ctx).Warnf("HTTP %s %s 请求失败，耗时 %s，原因 %s", req.Method, u.Host, time.Since(start).Round(time.Millisecond), fetch.HTTPErrorReason(err))
 		return nil, err
 	}
 	level := logrus.DebugLevel
 	if resp.StatusCode >= http.StatusBadRequest {
 		level = logrus.WarnLevel
 	}
-	s.log.Logf(level, "%s HTTP %s %s -> %d，耗时 %s", s.plugin, req.Method, u.Host, resp.StatusCode, time.Since(start).Round(time.Millisecond))
+	s.logger(ctx).Logf(level, "%s %s → %d (%s)", req.Method, u.Host, resp.StatusCode, time.Since(start).Round(time.Millisecond))
 
 	if s.streams == nil {
 		s.streams = map[uint32]*httpStream{}
@@ -427,7 +427,7 @@ func (s *instanceState) httpRequest(ctx context.Context, in hostHTTPRequest, bod
 
 // readStream 把响应体读进 buf，读到结尾时返回 0 并释放流。
 // 单个响应体累计超过 maxHTTPBytes 时报错。
-func (s *instanceState) readStream(id uint32, buf []byte) (int, error) {
+func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (int, error) {
 	stream, ok := s.streams[id]
 	if !ok {
 		return 0, fmt.Errorf("unknown stream %d", id)
@@ -454,8 +454,8 @@ func (s *instanceState) readStream(id uint32, buf []byte) (int, error) {
 	if reason == "" {
 		reason = fetch.HTTPErrorReason(stream.readErr)
 	}
-	s.log.Warnf("%s HTTP %s %s 响应体读取失败，状态 %d，已读 %d 字节，Content-Length=%d，耗时 %s，原因 %s",
-		s.plugin, stream.method, stream.host, stream.status, stream.read, stream.length, time.Since(stream.start).Round(time.Millisecond), reason)
+	s.logger(ctx).Warnf("HTTP %s %s 响应体读取失败，状态 %d，已读 %d 字节，Content-Length=%d，耗时 %s，原因 %s",
+		stream.method, stream.host, stream.status, stream.read, stream.length, time.Since(stream.start).Round(time.Millisecond), reason)
 	return 0, stream.readErr
 }
 

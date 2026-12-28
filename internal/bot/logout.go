@@ -28,7 +28,7 @@ func (a *App) logout(ctx context.Context, name string) error {
 	}
 	defer a.loginMu.Unlock()
 	if err := session.Logout(ctx); err != nil {
-		a.log.Errorf("退出 %s 登录失败: %v", name, err)
+		a.log.WithContext(ctx).Errorf("退出 %s 登录失败: %v", name, err)
 		return &apiError{http.StatusInternalServerError, msgLogoutFailed}
 	}
 	a.web.loginMu.Lock()
@@ -36,7 +36,7 @@ func (a *App) logout(ctx context.Context, name string) error {
 		a.web.login = nil
 	}
 	a.web.loginMu.Unlock()
-	a.setLoginStatus(name, false, 0)
+	a.setLoginStatus(ctx, name, false, 0)
 	return nil
 }
 
@@ -57,7 +57,7 @@ func (a *App) handleLogout(ctx context.Context, _ *tgb.Bot, update *models.Updat
 		}
 	}
 	if _, err := a.reply(ctx, m, text); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 

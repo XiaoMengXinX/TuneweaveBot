@@ -7,6 +7,8 @@ import (
 
 	tgb "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
 
 func (a *App) asyncMiddleware(next tgb.HandlerFunc) tgb.HandlerFunc {
@@ -19,12 +21,13 @@ func (a *App) recoverMiddleware(next tgb.HandlerFunc) tgb.HandlerFunc {
 	return func(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 		defer func() {
 			if r := recover(); r != nil {
-				a.log.Errorf("panic: %v\n%s", r, debug.Stack())
+				a.log.WithContext(ctx).Errorf("panic: %v\n%s", r, debug.Stack())
 			}
 		}()
 		if a.workCtx != nil {
 			ctx = a.workCtx
 		}
+		ctx = logging.WithRequest(ctx, "telegram")
 		next(ctx, tg, update)
 	}
 }

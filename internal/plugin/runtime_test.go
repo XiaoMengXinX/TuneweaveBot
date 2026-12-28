@@ -14,6 +14,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
 
 func TestHostAllowed(t *testing.T) {
@@ -63,7 +64,7 @@ func TestHTTPRequestErrorOmitsURL(t *testing.T) {
 	var logs bytes.Buffer
 	s.log.SetOutput(&logs)
 	_, err := s.httpRequest(context.Background(), hostHTTPRequest{Method: "GET", URL: "http://127.0.0.1:1/path?secret=1"}, nil)
-	if !strings.Contains(logs.String(), "demo HTTP GET 127.0.0.1:1") || strings.Contains(logs.String(), "/path") || strings.Contains(logs.String(), "secret") {
+	if !strings.Contains(logs.String(), "plugin=demo") || !strings.Contains(logs.String(), "HTTP GET 127.0.0.1:1") || strings.Contains(logs.String(), "/path") || strings.Contains(logs.String(), "secret") {
 		t.Errorf("request log: %s", &logs)
 	}
 	if err == nil {
@@ -105,7 +106,7 @@ func TestHTTPResponseStream(t *testing.T) {
 	var got []byte
 	buf := make([]byte, 4)
 	for {
-		n, err := s.readStream(id, buf)
+		n, err := s.readStream(t.Context(), id, buf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +128,7 @@ func TestHTTPResponseStream(t *testing.T) {
 	id = request(s)
 	var err error
 	for err == nil {
-		_, err = s.readStream(id, buf)
+		_, err = s.readStream(t.Context(), id, buf)
 	}
 	if !strings.Contains(err.Error(), "exceeds 8 bytes") || !strings.Contains(logs.String(), "exceeds 8 bytes") {
 		t.Errorf("err = %v", err)
@@ -204,20 +205,36 @@ func TestHTTPTruncatedBodyLog(t *testing.T) {
 	var logs bytes.Buffer
 	s := &instanceState{plugin: "demo", allowedHosts: []string{"127.0.0.1"}, httpClient: srv.Client(), maxHTTPBytes: 10, log: logrus.New()}
 	s.log.SetOutput(&logs)
-	resp, err := s.httpRequest(t.Context(), hostHTTPRequest{URL: srv.URL + "/private?sig=secret"}, nil)
+	s.log.SetFormatter(logging.Formatter{File: true})
+	s.log.SetLevel(logrus.DebugLevel)
+	ctx := logging.WithRequest(t.Context(), "webapp")
+	s.logf(ctx, "info", "begin")
+	resp, err := s.httpRequest(ctx, hostHTTPRequest{URL: srv.URL + "/private?sig=secret"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 10)
-	n, err := s.readStream(resp.Stream, buf)
+	n, err := s.readStream(ctx, resp.Stream, buf)
 	if n != 3 || err != nil {
 		t.Fatalf("first read = %d, %v", n, err)
 	}
-	_, err = s.readStream(resp.Stream, buf)
+	_, err = s.readStream(ctx, resp.Stream, buf)
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("tail error = %v", err)
 	}
-	for _, part := range []string{"demo HTTP GET 127.0.0.1", "206", "已读 3 字节", "Content-Length=9", "unexpected EOF"} {
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("log lines: %q", lines)
+	}
+	var id string
+	for _, line := range lines {
+		fields := strings.Split(line, " | ")
+		if len(fields) != 5 || fields[2] == "------" || strings.TrimSpace(fields[3]) != "demo" || id != "" && fields[2] != id {
+			t.Fatalf("request context lost: %q", lines)
+		}
+		id = fields[2]
+	}
+	for _, part := range []string{"HTTP GET 127.0.0.1", "206", "已读 3 字节", "Content-Length=9", "unexpected EOF"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %q in %s", part, &logs)
 		}
@@ -259,7 +276,7 @@ func TestHTTPFailureLogPrivacy(t *testing.T) {
 	if _, err := s.dispatch(t.Context(), "media.probe", []byte(`{"url":"https://127.0.0.1/private?sig=secret"}`), nil); err == nil {
 		t.Fatal("expected media probe rejection")
 	}
-	for _, part := range []string{"demo HTTP GET 127.0.0.1", "-> 403", "demo media.download GET 127.0.0.1", "返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
+	for _, part := range []string{"plugin=demo", "HTTP GET 127.0.0.1", "→ 403", "media.download GET 127.0.0.1", "返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %q in %s", part, &logs)
 		}

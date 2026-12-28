@@ -50,7 +50,7 @@ func (a *App) matchFallback(ctx context.Context, ref provider.Ref, dest string) 
 func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (provider.Ref, error) {
 	src, err := a.providers.Metadata(ctx, ref)
 	if err != nil {
-		return provider.Ref{}, err
+		return provider.Ref{}, &musicFailure{provider: ref.Provider, cause: err}
 	}
 	if src == nil || src.Title == "" || len(src.Artists) == 0 || src.DurationMS <= 0 {
 		return provider.Ref{}, provider.ErrNoResult
@@ -79,7 +79,7 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 		}
 		items, err := a.searchProvider(ctx, key)
 		if err != nil {
-			return provider.Ref{}, err
+			return provider.Ref{}, &musicFailure{provider: dest, cause: err}
 		}
 		remaining := items
 		for {
@@ -92,7 +92,7 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 			}
 			meta, err := a.providers.Recording(ctx, best, lang)
 			if err != nil && !noRecording(err) {
-				return provider.Ref{}, err
+				return provider.Ref{}, &musicFailure{provider: best.Provider, cause: err}
 			}
 			if err == nil && playerMatches(*src, *song, *meta) {
 				return best, nil
@@ -133,7 +133,7 @@ func (a *App) findFallback(ctx context.Context, ref provider.Ref, dest string) (
 		if noRecording(err) {
 			local = src
 		} else if err != nil {
-			return provider.Ref{}, err
+			return provider.Ref{}, &musicFailure{provider: ref.Provider, cause: err}
 		} else if local.Title == "" || len(local.Artists) == 0 || local.DurationMS != src.DurationMS {
 			continue
 		} else if paired := bilingualCandidate(*src, *local, dest, originalItems, nil); paired.ID != "" {

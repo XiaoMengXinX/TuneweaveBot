@@ -170,6 +170,23 @@ func TestWebAppGuard(t *testing.T) {
 	}
 }
 
+func TestReadLogsAcrossUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	data := "2026/12/28 10:00:00 [WARNING] 旧日志 (app.go:1)\n" +
+		"2026-12-28 10:00:01.456 | INF | ------ | core         | 启动 (main.go:95)\n" +
+		"2026-12-28 10:00:02.789 | WRN | a3f82c | kuwo         | 读取失败\nunexpected EOF (host.go:457)\n"
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-28.log"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readLogs(dir, "2026-12-28", "WARNING")
+	if err != nil || len(entries) != 2 || entries[1].Message != "旧日志" {
+		t.Fatalf("warnings: %+v, %v", entries, err)
+	}
+	if got := entries[0]; got.Time != "2026-12-28 10:00:02.789" || got.Caller != "host.go:457" || got.Message != "a3f82c | kuwo         | 读取失败\nunexpected EOF" {
+		t.Fatalf("new log: %+v", got)
+	}
+}
+
 func TestReadLogs(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, text string) {

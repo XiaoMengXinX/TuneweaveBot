@@ -17,6 +17,7 @@ import (
 	"github.com/skip2/go-qrcode"
 	"golang.org/x/image/draw"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/render"
 )
@@ -76,7 +77,7 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	m := update.Message
 	if m.Chat.Type != models.ChatTypePrivate {
 		if _, err := a.reply(ctx, m, render.LoginPrivate); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
@@ -92,7 +93,7 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	names := a.auth.Names()
 	if len(names) == 0 {
 		if _, err := a.reply(ctx, m, render.LoginUnavailable); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
@@ -111,7 +112,7 @@ func (a *App) handleLogin(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		ReplyParameters: &models.ReplyParameters{MessageID: m.ID, AllowSendingWithoutReply: true},
 		ReplyMarkup:     models.InlineKeyboardMarkup{InlineKeyboard: rows},
 	}); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -126,7 +127,7 @@ func (a *App) handleCallbackLogin(ctx context.Context, tg *tgb.Bot, update *mode
 	if name == "-" {
 		a.answerCallback(ctx, q.ID, "")
 		if err := a.editMessage(ctx, m.Chat.ID, m.ID, render.LoginCancelled, emptyKeyboard()); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
@@ -142,7 +143,7 @@ func (a *App) startLogin(ctx context.Context, m *models.Message, name, mode, que
 		if queryID != "" {
 			a.answerCallback(ctx, queryID, text)
 		} else if _, err := a.reply(ctx, m, text); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 	auth, ok := a.auth.Get(name)
@@ -158,21 +159,21 @@ func (a *App) startLogin(ctx context.Context, m *models.Message, name, mode, que
 	if queryID != "" {
 		a.answerCallback(ctx, queryID, "")
 		if err := a.editMessage(ctx, m.Chat.ID, m.ID, render.LoginSelected(a.providerDisplay(name)), emptyKeyboard()); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 			return
 		}
 	}
 
-	challenge, err := auth.Begin(a.pollCtx, mode)
+	challenge, err := auth.Begin(logging.InheritRequest(a.pollCtx, ctx), mode)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 
-	sessCtx, cancelSession := context.WithCancelCause(a.pollCtx)
+	sessCtx, cancelSession := context.WithCancelCause(logging.InheritRequest(a.pollCtx, ctx))
 	defer cancelSession(nil)
 	a.setLoginCancel(cancelSession)
 	defer a.setLoginCancel(nil)
@@ -204,9 +205,9 @@ func parseLoginArgs(args string) (providerName, mode string) {
 func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *models.Message, challenge *provider.AuthChallenge) {
 	png, err := loginPNG(challenge.Content)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		if _, err := a.reply(ctx, m, render.LoginKeyFailed); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
@@ -226,7 +227,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 		ReplyMarkup:     keyboard,
 	})
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	a.addLoginSurface(m.Chat.ID, photo.ID)
@@ -253,7 +254,7 @@ func (a *App) runQRLogin(ctx context.Context, auth provider.Authenticator, m *mo
 			markup = cancelLoginKeyboard()
 		}
 		if err := editCaption(text, markup); err != nil && ev.state == loginScanned {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	})
 }
@@ -268,7 +269,7 @@ func (a *App) runTokenLogin(ctx context.Context, auth provider.Authenticator, m 
 		ReplyMarkup:     cancelLoginKeyboard(),
 	})
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	a.addLoginSurface(m.Chat.ID, prompt.ID)
@@ -285,7 +286,7 @@ func (a *App) runTokenLogin(ctx context.Context, auth provider.Authenticator, m 
 			ParseMode:   models.ParseModeHTML,
 			ReplyMarkup: emptyKeyboard(),
 		}); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 	if !ok {
@@ -303,7 +304,7 @@ func (a *App) submitToken(ctx context.Context, auth provider.Authenticator, key,
 		return loginAbortEvent(ctx)
 	}
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return loginEvent{state: loginCheckFailed}
 	}
 	if state.State != provider.AuthSuccess {
@@ -444,14 +445,14 @@ func (a *App) handleCallbackCancelLogin(ctx context.Context, tg *tgb.Bot, update
 				})
 			}
 			if err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 		}
 		if _, err := a.tg.AnswerCallbackQuery(ctx, &tgb.AnswerCallbackQueryParams{
 			CallbackQueryID: query.ID,
 			Text:            render.LoginNoSession,
 		}); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
@@ -459,7 +460,7 @@ func (a *App) handleCallbackCancelLogin(ctx context.Context, tg *tgb.Bot, update
 		CallbackQueryID: query.ID,
 		Text:            render.LoginCancelled,
 	}); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -492,13 +493,13 @@ func (a *App) pollQRLogin(ctx context.Context, auth provider.Authenticator, key 
 			}
 			if err != nil {
 				if errors.Is(err, provider.ErrAuthRequired) {
-					a.log.Errorln(err)
+					a.log.WithContext(ctx).Errorln(err)
 					report(loginEvent{state: loginFailed})
 					return
 				}
 				failures++
 				if failures >= 10 {
-					a.log.Errorln(err)
+					a.log.WithContext(ctx).Errorln(err)
 					report(loginEvent{state: loginCheckFailed})
 					return
 				}

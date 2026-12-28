@@ -19,7 +19,7 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	if args == "" {
 		if m.ReplyToMessage == nil {
 			if _, err := a.reply(ctx, m, render.InputContent); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 			return
 		}
@@ -28,12 +28,12 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 
 	msgResult, err := a.reply(ctx, source, render.FetchingLyric)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	sendFailed := func() {
 		if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, render.GetLrcFailed, nil); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 	}
 
@@ -45,7 +45,7 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 			ref = matched
 		} else {
 			if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, render.NoResults, nil); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 			return
 		}
@@ -59,9 +59,9 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	if ref == nil {
 		items, err := a.searchTracks(ctx, providerName, query)
 		if len(items) == 0 {
-			text := a.searchFeedback(providerName, err)
+			text := a.searchFeedback(ctx, providerName, err)
 			if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, text, nil); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 			return
 		}
@@ -69,14 +69,14 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 	}
 	if ref.Sub == "program" {
 		if err := a.editMessage(ctx, msgResult.Chat.ID, msgResult.ID, render.LrcNoProgram, nil); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 
 	lyric, err := a.providers.Lyrics(ctx, *ref)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		sendFailed()
 		return
 	}
@@ -97,11 +97,11 @@ func (a *App) handleLyric(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		params.ParseMode = models.ParseModeHTML
 	}
 	if _, err := a.tg.SendDocument(ctx, params); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		sendFailed()
 		return
 	}
 	if err := a.deleteMessage(ctx, msgResult.Chat.ID, msgResult.ID); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }

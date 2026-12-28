@@ -111,7 +111,7 @@ func (m *Manager) load(ctx context.Context, cfg Config) error {
 		if build == "" {
 			build = "无构建信息"
 		}
-		m.runtime.log.Printf("已加载插件 %s v%s (%s) [%s] x%d", p.manifest.Name, p.manifest.Version, build, strings.Join(p.manifest.Capabilities, ", "), cap(p.pool))
+		m.runtime.log.WithField("plugin", p.manifest.Name).Printf("插件加载完成 v%s (%s) [%s] x%d", p.manifest.Version, build, strings.Join(p.manifest.Capabilities, ", "), cap(p.pool))
 	}
 	providers := make([]provider.Provider, 0, len(m.order))
 	var authenticators []provider.Authenticator

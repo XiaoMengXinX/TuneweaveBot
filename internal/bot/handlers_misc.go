@@ -25,13 +25,13 @@ func (a *App) handleAbout(ctx context.Context, tg *tgb.Bot, update *models.Updat
 		}
 	}
 	if _, err := a.reply(ctx, m, render.About(a.build.RuntimeVer, a.build.VersionName, a.build.CommitSHA, a.build.BuildTime, a.build.BuildArch, plugins)); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
 func (a *App) handleHelp(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	if _, err := a.reply(ctx, update.Message, a.helpText()); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -94,7 +94,7 @@ func (a *App) handleStatus(ctx context.Context, tg *tgb.Bot, update *models.Upda
 		}
 	}
 	if _, err := a.reply(ctx, m, text.String()); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -129,23 +129,23 @@ func (a *App) handleRmCache(ctx context.Context, tg *tgb.Bot, update *models.Upd
 			text = render.InputIDorLink
 		}
 		if _, err := a.reply(ctx, m, text); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 	canonical, err := a.providers.Canonicalize(ctx, *ref)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		if _, err := a.reply(ctx, m, render.NoResults); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 	name, ok, err := a.store.DeleteByRef(canonical.Provider, canonical.ID)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		if _, rErr := a.reply(ctx, m, render.ProcessFailed); rErr != nil {
-			a.log.Errorln(rErr)
+			a.log.WithContext(ctx).Errorln(rErr)
 		}
 		return
 	}
@@ -154,14 +154,14 @@ func (a *App) handleRmCache(ctx context.Context, tg *tgb.Bot, update *models.Upd
 		text = render.RmcacheReport(name)
 	}
 	if _, err := a.reply(ctx, m, text); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
 func (a *App) handleReload(ctx context.Context, tg *tgb.Bot, update *models.Update) {
 	m := update.Message
 	if _, err := a.reply(ctx, m, render.Reloading); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 	a.requestReload()
 }
@@ -174,7 +174,7 @@ func (a *App) handleSetCacheChat(ctx context.Context, tg *tgb.Bot, update *model
 		id, err := strconv.ParseInt(args, 10, 64)
 		if err != nil {
 			if _, err := a.reply(ctx, m, render.InputChatID); err != nil {
-				a.log.Errorln(err)
+				a.log.WithContext(ctx).Errorln(err)
 			}
 			return
 		}
@@ -184,7 +184,7 @@ func (a *App) handleSetCacheChat(ctx context.Context, tg *tgb.Bot, update *model
 	text := render.CacheChatDisabled
 	switch {
 	case err != nil:
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		text = render.CacheChatUnreachable
 	case chatID != 0:
 		text = render.CacheChatSet(chatID)
@@ -193,7 +193,7 @@ func (a *App) handleSetCacheChat(ctx context.Context, tg *tgb.Bot, update *model
 		text += "\n配置文件写入失败: " + render.Escape(persistErr.Error()) + "\n本次设置已生效，重启后将失效"
 	}
 	if _, err := a.reply(ctx, m, text); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -207,7 +207,7 @@ func (a *App) setCacheChat(ctx context.Context, chatID int64, probe bool) (persi
 	}
 	a.cacheChat.Store(chatID)
 	if persistErr = config.UpdateCacheChat(a.cfgPath, chatID); persistErr != nil {
-		a.log.Errorln(persistErr)
+		a.log.WithContext(ctx).Errorln(persistErr)
 	}
 	return persistErr, nil
 }

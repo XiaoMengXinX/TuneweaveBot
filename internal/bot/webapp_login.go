@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/webapp"
 )
@@ -99,14 +100,14 @@ func (a *App) apiLoginBegin(r *http.Request, user webapp.User) (any, error) {
 	if !a.loginMu.TryLock() {
 		return nil, conflict(msgLoginBusy)
 	}
-	sessCtx, cancel := context.WithCancelCause(a.pollCtx)
+	sessCtx, cancel := context.WithCancelCause(logging.InheritRequest(a.pollCtx, r.Context()))
 	stop := context.AfterFunc(r.Context(), func() { cancel(r.Context().Err()) })
 	session, err := a.beginWebLogin(sessCtx, auth, req.Mode)
 	stop()
 	if err != nil {
 		cancel(nil)
 		a.loginMu.Unlock()
-		a.log.Errorln(err)
+		a.log.WithContext(r.Context()).Errorln(err)
 		return nil, &apiError{http.StatusBadGateway, msgLoginBeginFailed}
 	}
 
@@ -115,7 +116,7 @@ func (a *App) apiLoginBegin(r *http.Request, user webapp.User) (any, error) {
 	a.web.loginMu.Lock()
 	a.web.login = session
 	a.web.loginMu.Unlock()
-	a.goInflight(func(context.Context) {
+	a.goInflight(r.Context(), func(context.Context) {
 		defer a.loginMu.Unlock()
 		defer cancel(nil)
 		a.runWebLogin(sessCtx, auth, session)

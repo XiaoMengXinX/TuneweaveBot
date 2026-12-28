@@ -133,7 +133,7 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 			if errors.Is(err, provider.ErrRateLimited) {
 				return nil, &apiError{http.StatusServiceUnavailable, msgPlatformLimited}
 			}
-			a.log.Errorln(err)
+			a.log.WithContext(r.Context()).Errorln(err)
 			return nil, &apiError{http.StatusBadGateway, msgSearchFailed}
 		}
 	}
@@ -151,7 +151,7 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 		// 子资源（节目等）的缓存键需要归一后才知道，这里不标记
 		cached := false
 		if s.Sub == "" {
-			info, ok := a.store.GetByRef(s.Provider, s.ID)
+			info, ok := a.store.WithContext(r.Context()).GetByRef(s.Provider, s.ID)
 			cached = ok && info.FileID != ""
 		}
 		items = append(items, item{
@@ -190,10 +190,10 @@ func (a *App) apiMusic(r *http.Request, user webapp.User) (any, error) {
 		origin: requestOrigin{userID: user.ID, userName: user.Username, chatID: user.ID, chatName: user.Username, source: sourceWebApp},
 		chatID: user.ID,
 	}
-	a.goInflight(func(ctx context.Context) {
+	a.goInflight(r.Context(), func(ctx context.Context) {
 		defer done()
 		if err := a.processMusic(ctx, ref, target, nil); err != nil {
-			a.log.Errorln(err)
+			a.logMusicError(ctx, err)
 		}
 	})
 	return nil, nil

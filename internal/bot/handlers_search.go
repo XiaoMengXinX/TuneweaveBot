@@ -25,7 +25,7 @@ const (
 	searchPageCooldown  = 5 * time.Second
 )
 
-func (a *App) searchFeedback(name string, err error) string {
+func (a *App) searchFeedback(ctx context.Context, name string, err error) string {
 	if err == nil {
 		return render.NoResults
 	}
@@ -41,7 +41,7 @@ func (a *App) searchFeedback(name string, err error) string {
 	if errors.Is(err, provider.ErrRateLimited) {
 		return render.PlatformLimited
 	}
-	a.log.Errorln(err)
+	a.log.WithContext(ctx).Errorln(err)
 	return render.SearchFailed
 }
 
@@ -50,22 +50,22 @@ func (a *App) handleSearch(ctx context.Context, tg *tgb.Bot, update *models.Upda
 	args := commandArguments(m)
 	if args == "" {
 		if _, err := a.reply(ctx, m, render.InputKeyword); err != nil {
-			a.log.Errorln(err)
+			a.log.WithContext(ctx).Errorln(err)
 		}
 		return
 	}
 	msgResult, err := a.reply(ctx, m, render.Searching)
 	if err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 		return
 	}
 	providerName, keyword := a.parseProviderArgs(args)
 	text, keyboard, err := a.searchPage(ctx, providerName, keyword, 1)
 	if text == "" {
-		text = a.searchFeedback(providerName, err)
+		text = a.searchFeedback(ctx, providerName, err)
 	}
 	if err := a.editMessage(ctx, m.Chat.ID, msgResult.ID, text, keyboard); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -92,13 +92,13 @@ func (a *App) turnPage(ctx context.Context, msg *models.Message, data string) st
 	}
 	text, keyboard, err := a.searchPage(ctx, providerName, keyword, page)
 	if err != nil {
-		return a.searchFeedback(providerName, err)
+		return a.searchFeedback(ctx, providerName, err)
 	}
 	if text == "" {
 		return render.NoMoreResults
 	}
 	if err := a.editMessage(ctx, msg.Chat.ID, msg.ID, text, keyboard); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 	return ""
 }
@@ -149,7 +149,7 @@ func (a *App) cooldown(op string, userID int64, d time.Duration) time.Duration {
 
 func (a *App) answerCallback(ctx context.Context, queryID, text string) {
 	if _, err := a.tg.AnswerCallbackQuery(ctx, &tgb.AnswerCallbackQueryParams{CallbackQueryID: queryID, Text: text}); err != nil {
-		a.log.Errorln(err)
+		a.log.WithContext(ctx).Errorln(err)
 	}
 }
 
@@ -222,6 +222,6 @@ func (a *App) handleCallbackMusic(ctx context.Context, tg *tgb.Bot, update *mode
 	}
 	a.answerCallback(ctx, query.ID, render.CallbackText)
 	if err := a.processMusic(ctx, ref, messageTarget(msg.ReplyToMessage, sourceCallback), nil); err != nil {
-		a.log.Errorln(err)
+		a.logMusicError(ctx, err)
 	}
 }

@@ -618,7 +618,7 @@ func (p *Plugin) acquire(ctx context.Context) (*instance, error) {
 // call 执行一次插件动作，超时/崩溃的实例会被替换。
 func (p *Plugin) call(ctx context.Context, action string, payload any, blob []byte, out any) (err error) {
 	start := time.Now()
-	defer func() { p.logCall(action, time.Since(start), err) }()
+	defer func() { p.logCall(ctx, action, time.Since(start), err) }()
 	r := p.runtime
 	callCtx, cancel := context.WithTimeout(ctx, r.cfg.CallTimeout)
 	defer cancel()
@@ -673,7 +673,7 @@ func (i *instance) memoryBytes() uint64 {
 // wasm 线性内存只增不减，超过 recycleAt 时换成新实例。
 func (p *Plugin) recycle(ctx context.Context, inst *instance) {
 	if size := inst.memoryBytes(); size > p.recycleAt {
-		log := p.runtime.log.WithField("plugin", p.manifest.Name)
+		log := p.runtime.log.WithContext(ctx).WithField("plugin", p.manifest.Name)
 		log.Debugf("常驻实例内存达到 %dMiB，重建实例", size>>20)
 		p.runtime.discard(context.Background(), inst)
 		var err error
@@ -686,12 +686,12 @@ func (p *Plugin) recycle(ctx context.Context, inst *instance) {
 }
 
 // logCall 以 debug 级别记录一次插件调用；临时实例的耗时包含排队等待。
-func (p *Plugin) logCall(action string, d time.Duration, err error) {
+func (p *Plugin) logCall(ctx context.Context, action string, d time.Duration, err error) {
 	kind := "常驻实例"
 	if heavyActions[action] {
 		kind = "临时实例"
 	}
-	entry := p.runtime.log.WithField("plugin", p.manifest.Name)
+	entry := p.runtime.log.WithContext(ctx).WithField("plugin", p.manifest.Name)
 	if err != nil {
 		entry.Debugf("调用 %s（%s）失败，耗时 %s: %v", action, kind, d.Round(time.Millisecond), err)
 		return
