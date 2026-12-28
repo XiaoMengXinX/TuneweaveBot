@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,13 +19,16 @@ import (
 
 // 在 WASM 调用 host.log 时暂停，让一个常驻实例保持占用。
 type holdLog struct {
+	once    sync.Once
 	entered chan struct{}
 	resume  chan struct{}
 }
 
-func (l holdLog) Write(b []byte) (int, error) {
-	close(l.entered)
-	<-l.resume
+func (l *holdLog) Write(b []byte) (int, error) {
+	l.once.Do(func() {
+		close(l.entered)
+		<-l.resume
+	})
 	return len(b), nil
 }
 
@@ -36,7 +40,7 @@ func TestRuntimeCredential(t *testing.T) {
 	buildPlugin(t, "./internal/plugin/testdata/credential.go", wasm)
 	ctx := t.Context()
 	log := logrus.New()
-	hold := holdLog{make(chan struct{}), make(chan struct{})}
+	hold := &holdLog{entered: make(chan struct{}), resume: make(chan struct{})}
 	log.SetOutput(hold)
 	st, err := store.Open(filepath.Join(t.TempDir(), "cache.db"), logger.Discard)
 	if err != nil {
