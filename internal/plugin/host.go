@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -516,7 +515,7 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 		return 0, nil
 	}
 	if reason == "" {
-		reason = bodyReadReason(stream.readErr)
+		reason = fetch.BodyReadError{Err: stream.readErr}.Error()
 	}
 	size := fmt.Sprintf("%dB", stream.read)
 	if stream.length >= 0 {
@@ -527,27 +526,6 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 		stream.method, stream.host, reason, stream.status, size, wait, stream.diag.elapsed(end))
 	stream.diag.debug(entry, stream.host, end)
 	return 0, stream.readErr
-}
-
-// 读取器可能直接用服务端正文构造错误。网络错误和标准流错误保留 Go 原因。
-func bodyReadReason(err error) string {
-	if _, ok := errors.AsType[net.Error](err); ok {
-		return fetch.HTTPErrorReason(err)
-	}
-	if code, ok := errors.AsType[syscall.Errno](err); ok {
-		return code.Error()
-	}
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.ErrClosedPipe, http.ErrBodyReadAfterClose, net.ErrClosed} {
-		if errors.Is(err, cause) {
-			return cause.Error()
-		}
-	}
-	for _, prefix := range []string{"http:", "http2:", "gzip:", "flate:", "malformed MIME header", "invalid byte in chunk length", "chunked line ends with bare LF"} {
-		if strings.HasPrefix(err.Error(), prefix) {
-			return fetch.HTTPErrorReason(err)
-		}
-	}
-	return "响应流异常"
 }
 
 func (s *instanceState) closeStream(id uint32) {

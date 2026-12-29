@@ -155,6 +155,7 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	probeStart := time.Now()
 	info := t.probe(ctx)
 	if t.rangeRejected {
 		info.multi = false
@@ -162,7 +163,7 @@ func (t *downloadTask) attempt(ctx context.Context, timeout time.Duration, attem
 		info.multi = true
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("探测 %s 文件大小失败：%w (%s)", t.get.URL.Host, err, time.Since(probeStart).Round(time.Millisecond))
 	}
 	if t.maxBytes > 0 && info.size > t.maxBytes {
 		return ErrTooLarge
@@ -274,6 +275,23 @@ func (t *downloadTask) fetchPart(ctx context.Context, p *part) error {
 	return nil
 }
 
+// 只计最后一次 Read 的等待时间，避免把分片写盘时间算进去。
+type timedReader struct {
+	io.Reader
+	wait time.Duration
+	read int64
+}
+
+func (r *timedReader) Read(buf []byte) (int, error) {
+	start := time.Now()
+	n, err := r.Reader.Read(buf)
+	r.read += int64(n)
+	if err != nil {
+		r.wait = time.Since(start).Round(time.Millisecond)
+	}
+	return n, err
+}
+
 func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64) error {
 	req := t.get.Clone(ctx)
 	want := http.StatusOK
@@ -284,9 +302,10 @@ func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64
 		}
 		want = http.StatusPartialContent
 	}
+	began := time.Now()
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return &RequestError{Host: req.URL.Host, Err: err}
+		return fmt.Errorf("%w (请求阶段 %s)", &RequestError{Host: req.URL.Host, Err: err}, time.Since(began).Round(time.Millisecond))
 	}
 	defer resp.Body.Close()
 	if end != 0 && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
@@ -308,19 +327,47 @@ func (t *downloadTask) fetchRange(ctx context.Context, p *part, start, end int64
 		}
 		body = io.LimitReader(body, t.maxBytes+1)
 	}
-	n, err := io.Copy(p, body)
+	reader := &timedReader{Reader: body}
+	n, err := io.Copy(p, reader)
 	if end == 0 && t.maxBytes > 0 && n > t.maxBytes {
 		return ErrTooLarge
 	}
-	if err != nil {
-		return fmt.Errorf("下载 %s 起点 %d，已收到 %d 字节: %w", req.URL.Hostname(), start, n, err)
+	if err != nil && n != reader.read {
+		return fmt.Errorf("写入偏移 %d 失败：%w", start+n, err)
 	}
-	if end == 0 && t.info.size > 0 && n != t.info.size && t.info.validator != "" && responseValidator(resp) == t.info.validator {
-		return fmt.Errorf("下载长度异常，预期 %d 字节，收到 %d 字节: %w", t.info.size, n, io.ErrUnexpectedEOF)
+	expected := int64(-1)
+	if end != 0 {
+		expected = end - start
+	} else if t.info.size > 0 && t.info.validator != "" && responseValidator(resp) == t.info.validator {
+		expected = t.info.size
 	}
-	if end != 0 && n != end-start {
-		p.written.Add(-n)
-		return fmt.Errorf("incomplete block: expected %d bytes, got %d: %w", end-start, n, io.ErrUnexpectedEOF)
+	if err == nil && expected >= 0 && n != expected {
+		if end != 0 {
+			p.written.Add(-n)
+		}
+		err = io.ErrUnexpectedEOF
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	if expected < 0 {
+		expected = resp.ContentLength
+	}
+	progress := fmt.Sprintf("%dB", n)
+	if expected >= 0 {
+		progress = fmt.Sprintf("%d/%dB", n, expected)
+	}
+	if end != 0 {
+		progress = fmt.Sprintf("bytes=%d-%d, %s", start, end-1, progress)
+	}
+	stage := "末次读取等待"
+	if n == 0 {
+		stage = "等待正文首字节"
+	}
+	host := req.URL.Hostname()
+	if resp.Request != nil {
+		host = resp.Request.URL.Hostname()
+	}
+	return fmt.Errorf("GET %s 读取响应体失败：%w (HTTP %d, %s, %s %s, 共 %s)",
+		host, BodyReadError{Err: err}, resp.StatusCode, progress, stage, reader.wait, time.Since(began).Round(time.Millisecond))
 }

@@ -1,13 +1,17 @@
 package fetch
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
@@ -89,4 +93,30 @@ func HTTPErrorReason(err error) string {
 		}
 	}
 	return logging.Field(msg)
+}
+
+// 读取器可能直接用服务端正文构造错误。网络错误和标准流错误保留 Go 原因。
+type BodyReadError struct{ Err error }
+
+func (e BodyReadError) Unwrap() error { return e.Err }
+
+func (e BodyReadError) Error() string {
+	err := e.Err
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return HTTPErrorReason(err)
+	}
+	if code, ok := errors.AsType[syscall.Errno](err); ok {
+		return code.Error()
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF, io.ErrClosedPipe, http.ErrBodyReadAfterClose, net.ErrClosed} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	for _, prefix := range []string{"http:", "http2:", "gzip:", "flate:", "malformed MIME header", "invalid byte in chunk length", "chunked line ends with bare LF"} {
+		if strings.HasPrefix(err.Error(), prefix) {
+			return HTTPErrorReason(err)
+		}
+	}
+	return "响应流异常"
 }

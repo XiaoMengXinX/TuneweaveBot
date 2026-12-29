@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -826,6 +827,110 @@ func TestForbiddenRangeAndFullDownload(t *testing.T) {
 type coverTransport func(*http.Request) (*http.Response, error)
 
 func (f coverTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestDownloadTimeoutDetail(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		original := downloadTransport
+		defer func() { downloadTransport = original }()
+		downloadTransport = &http.Transport{}
+		gets := 0
+		downloadTransport.RegisterProtocol("http", coverTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodHead {
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			}
+			gets++
+			time.Sleep(time.Second)
+			body, writer := io.Pipe()
+			first := gets == 1
+			go func() {
+				if !first {
+					time.Sleep(time.Second)
+					_, _ = io.WriteString(writer, "abc")
+				}
+				<-r.Context().Done()
+				writer.CloseWithError(r.Context().Err())
+			}()
+			return &http.Response{StatusCode: 200, Body: body, ContentLength: 42}, nil
+		}))
+		retries := 0
+		req := Request{URL: "http://cdn.example/audio?sig=private", FileName: "song",
+			OnRetry: func(attempt int, elapsed time.Duration, err error) {
+				retries++
+				if attempt != 1 || elapsed != 5*time.Second || !strings.Contains(err.Error(), "0/42B, 等待正文首字节 4s") {
+					t.Errorf("retry: %d %s %v", attempt, elapsed, err)
+				}
+			}}
+		err := New(dir, 5*time.Second, 1, true).DownloadMusic(t.Context(), req, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || retries != 1 || gets != 2 {
+			t.Fatalf("GETs=%d retries=%d err=%v", gets, retries, err)
+		}
+		if !strings.HasPrefix(err.Error(), "第2次尝试，GET cdn.example") || !strings.HasSuffix(err.Error(), "(本次 5s)") {
+			t.Fatalf("attempt timing: %v", err)
+		}
+		for _, part := range []string{"context deadline exceeded", "HTTP 200, 3/42B, 末次读取等待 3s, 共 5s"} {
+			if !strings.Contains(err.Error(), part) || strings.Contains(err.Error(), "private") {
+				t.Fatalf("timeout: %v", err)
+			}
+		}
+	})
+}
+
+func TestDownloadRangeReadError(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	get, _ := http.NewRequest(http.MethodGet, "https://cdn.example/audio?sig=private", nil)
+	task := downloadTask{get: get, info: fileInfo{size: 100}}
+	cause := errors.New("private response")
+	task.client.Transport = coverTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 206, Request: r,
+			Header: http.Header{"Content-Range": {"bytes 10-29/100"}},
+			Body:   io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(cause)))}, nil
+	})
+	err = task.fetchRange(t.Context(), &part{file: file, start: 10, end: 30}, 10, 30)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "HTTP 206, bytes=10-29, 3/20B") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("range error: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	task.client.Transport = coverTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Request: r, Body: io.NopCloser(dataAndError{})}, nil
+	})
+	err = task.fetchRange(t.Context(), &part{file: file}, 0, 0)
+	if !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "写入偏移") {
+		t.Fatalf("write error: %v", err)
+	}
+}
+
+type dataAndError struct{}
+
+func (dataAndError) Read(b []byte) (int, error) { return copy(b, "abc"), io.ErrUnexpectedEOF }
+
+func TestDownloadRequestStages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, "https://cdn.example/audio?sig=private", nil)
+		task := downloadTask{get: req}
+		task.client.Transport = coverTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodHead {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return nil, syscall.ECONNREFUSED
+		})
+		err := task.attempt(t.Context(), time.Second, 1, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "探测 cdn.example 文件大小失败") {
+			t.Fatalf("probe: %v", err)
+		}
+		err = task.fetchRange(t.Context(), &part{}, 0, 0)
+		if !errors.Is(err, syscall.ECONNREFUSED) || !strings.Contains(err.Error(), "请求阶段") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("connection: %v", err)
+		}
+	})
+}
 
 func TestCoverRetryBudget(t *testing.T) {
 	for _, tc := range []struct {

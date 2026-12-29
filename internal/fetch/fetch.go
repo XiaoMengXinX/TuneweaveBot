@@ -37,6 +37,7 @@ type Request struct {
 	Policy      Policy
 	Refresh     *URLRefresh
 	OnHTTPError func(host string, status int, ranged bool)
+	OnRetry     func(attempt int, elapsed time.Duration, err error)
 }
 
 // URLRefresh 允许同一首歌在直链返回 403 且还有重试次数时重新解析一次。
@@ -221,8 +222,11 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 	if req.Refresh != nil {
 		attempt += req.Refresh.used
 	}
+	var elapsed time.Duration
 	for ; ; attempt++ {
+		began := time.Now()
 		err = task.attempt(ctx, dl.timeout, attempt, progress)
+		elapsed = time.Since(began).Round(time.Millisecond)
 		if err == nil || err == ErrTooLarge || ctx.Err() != nil || attempt > retries {
 			break
 		}
@@ -233,12 +237,18 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 			}
 			break
 		}
+		if req.OnRetry != nil {
+			req.OnRetry(attempt, elapsed, err)
+		}
 	}
 	closeErr := file.Close()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 		return ctx.Err()
 	}
 	if err != nil {
+		if attempt > 1 && err != ErrTooLarge && err != ErrRefreshURL {
+			return fmt.Errorf("第%d次尝试，%w (本次 %s)", attempt, err, elapsed)
+		}
 		return err
 	}
 	if closeErr != nil {
