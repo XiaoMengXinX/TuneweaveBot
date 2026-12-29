@@ -1,6 +1,7 @@
 package fetch
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,12 +12,21 @@ import (
 func TestProbeMedia(t *testing.T) {
 	const data = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.Header.Get("Range") != "bytes=0-63" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Origin") != "" {
+		if r.Method != "GET" || r.Header.Get("Range") != "bytes=0-63" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Origin") != "" || r.Referer() != "" {
 			t.Error("unexpected probe request")
 		}
 		switch r.URL.Path {
 		case "/redirect":
-			http.Redirect(w, r, "/ok", 302)
+			http.Redirect(w, r, "/next?sig=secret", 302)
+			return
+		case "/next":
+			http.Redirect(w, r, "/ok", 307)
+			return
+		case "/loop":
+			http.Redirect(w, r, "/loop", 302)
+			return
+		case "/missing":
+			w.WriteHeader(302)
 			return
 		case "/short":
 			io.WriteString(w, "abc")
@@ -41,8 +51,9 @@ func TestProbeMedia(t *testing.T) {
 	}))
 	defer srv.Close()
 	dl := New("", 0, 0, true)
-	for path, want := range map[string]int{"/redirect": 302, "/denied": 403, "/short": 0, "/invalid": 0, "/ok": 206, "/unknown": 206, "/full": 200} {
-		status, head, err := dl.ProbeMedia(t.Context(), srv.URL+path)
+	allow := func(u *url.URL) bool { return u.Host == srv.Listener.Addr().String() }
+	for path, want := range map[string]int{"/redirect": 206, "/missing": 302, "/denied": 403, "/short": 0, "/invalid": 0, "/ok": 206, "/unknown": 206, "/full": 200} {
+		status, head, err := dl.ProbeMedia(t.Context(), srv.URL+path, allow, nil)
 		if (err != nil) != (want == 0) || status != want {
 			t.Errorf("%s: status %d error %v", path, status, err)
 		}
@@ -54,7 +65,14 @@ func TestProbeMedia(t *testing.T) {
 			t.Error("unexpected prefix")
 		}
 	}
-	if _, _, err := New("", 0, 0, false).ProbeMedia(t.Context(), srv.URL+"/ok"); err == nil {
+	redirects := 0
+	if _, _, err := dl.ProbeMedia(t.Context(), srv.URL+"/loop", allow, func(string) { redirects++ }); !errors.Is(err, errTooManyRedirects) || redirects != 9 {
+		t.Fatalf("redirect loop: %d accepted, %v", redirects, err)
+	}
+	if _, _, err := dl.ProbeMedia(t.Context(), srv.URL+"/redirect", func(u *url.URL) bool { return u.Path == "/next" }, nil); err == nil {
+		t.Fatal("followed a disallowed second redirect")
+	}
+	if _, _, err := New("", 0, 0, false).ProbeMedia(t.Context(), srv.URL+"/ok", allow, nil); err == nil {
 		t.Error("accepted private network")
 	}
 }

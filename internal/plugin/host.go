@@ -283,17 +283,26 @@ func (s *instanceState) dispatch(ctx context.Context, name string, req, blob []b
 
 	case "media.probe":
 		u, err := url.Parse(in.URL)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() || !hostAllowed(u.Hostname(), s.mediaProbeHosts) {
+		if err != nil || !s.mediaProbeAllowed(u) {
 			return nil, errors.New("media probe URL not allowed")
 		}
-		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL)
+		start := time.Now()
+		host := u.Host
+		entry := s.logger(ctx)
+		status, prefix, err := s.downloader.ProbeMedia(ctx, in.URL, s.mediaProbeAllowed, func(next string) {
+			entry.Debugf("媒体探测重定向 %s → %s", host, next)
+			host = next
+		})
+		elapsed := time.Since(start).Round(time.Millisecond)
 		if err != nil {
 			reason := fetch.HTTPErrorReason(err)
-			s.logger(ctx).Warnf("GET %s 媒体探测失败：%s", u.Host, reason)
+			entry.Warnf("GET %s 媒体探测失败：%s (%s)", host, reason, elapsed)
 			return nil, errors.New(reason)
 		}
-		if status >= http.StatusBadRequest {
-			s.logger(ctx).Warnf("GET %s 媒体探测返回 HTTP %d", u.Host, status)
+		if status != http.StatusOK && status != http.StatusPartialContent {
+			entry.Warnf("GET %s 媒体探测返回 HTTP %d (%s)", host, status, elapsed)
+		} else {
+			entry.Debugf("GET %s 媒体探测返回 HTTP %d (%s)", host, status, elapsed)
 		}
 		return okResponse(map[string]any{"status": status, "prefix": prefix})
 
@@ -540,6 +549,10 @@ func (s *instanceState) closeStream(id uint32) {
 	delete(s.streams, id)
 	_ = stream.body.Close()
 	stream.cancel()
+}
+
+func (s *instanceState) mediaProbeAllowed(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil && u.Host == u.Hostname() && hostAllowed(u.Hostname(), s.mediaProbeHosts)
 }
 
 func hostAllowed(host string, allowed []string) bool {

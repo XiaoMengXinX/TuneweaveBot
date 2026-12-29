@@ -380,7 +380,7 @@ manifest 用 `pluginsdk.Manifest` 填写，`abi` 与 `capabilities` 由 SDK 生�
 | `c.ProbeMedia(url)` | `c.CanProbeMedia`为真时，按下载器的网络策略读取文件头。返回HTTP状态码和成功响应的前64字节，供插件确认媒体格式。 |
 | `c.OpenMedia` / `c.DownloadToScratch` | 把插件生成的大音频流式落盘（需 `Manifest.Media`），见 §9 |
 
-媒体探测通过`Manifest.MediaProbeHosts`单独声明目标主机，支持`*.example.com`。宿主只发起不带凭据的HTTPS Range GET，禁止自定义端口、用户信息和重定向。探测不会授予常规HTTP访问权限。旧版ABI v2宿主或未声明探测域名时，`c.CanProbeMedia`为假。原生测试可通过`plugintest.Host.ProbeMedia`模拟探测。
+媒体探测通过`Manifest.MediaProbeHosts`单独声明目标主机，支持`*.example.com`。宿主只发起不带凭据的HTTPS Range GET，禁止自定义端口和用户信息。重定向每一跳都要通过探测域名和下载网络策略校验，跳转时移除`Referer`。整个探测共用5秒时限，最多发起10次请求。探测不会授予常规HTTP访问权限。旧版ABI v2宿主或未声明探测域名时，`c.CanProbeMedia`为假。原生测试可通过`plugintest.Host.ProbeMedia`模拟探测。
 
 时间与随机数直接用标准库（`time.Now`、`crypto/rand`），宿主已为沙箱接上真实时钟与熵源。
 

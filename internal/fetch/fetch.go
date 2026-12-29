@@ -164,6 +164,13 @@ func (req Request) httpRequest(ctx context.Context) (*http.Request, error) {
 	return get, nil
 }
 
+func (dl *Downloader) checkRedirect(next *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errTooManyRedirects
+	}
+	return ValidateURL(next.Context(), next.URL.String(), dl.allowPrivate)
+}
+
 func (dl *Downloader) download(ctx context.Context, req Request, retries int, progress func(Progress)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -197,13 +204,10 @@ func (dl *Downloader) download(ctx context.Context, req Request, retries int, pr
 
 	task := downloadTask{
 		client: http.Client{Transport: dl.transport(), CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errTooManyRedirects
-			}
 			if req.Policy.ForceHTTPS && next.URL.Scheme != "https" {
 				return errInsecureRedirect
 			}
-			return ValidateURL(next.Context(), next.URL.String(), dl.allowPrivate)
+			return dl.checkRedirect(next, via)
 		}},
 		get:         get,
 		file:        file,
