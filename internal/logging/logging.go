@@ -137,6 +137,8 @@ func (g *gormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	}
 	elapsed := time.Since(begin)
 	switch {
+	case errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled:
+		return
 	case err != nil && g.level >= logger.Error && !errors.Is(err, logger.ErrRecordNotFound):
 		sql, rows := fc()
 		g.log.WithContext(ctx).WithField("module", "sql").Errorf("SQL 错误: %v [%.3fms] [rows:%v] %s", err, float64(elapsed.Nanoseconds())/1e6, rowsFormat(rows), sql)

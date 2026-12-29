@@ -224,6 +224,8 @@ func (a *App) api(adminOnly bool, timeout time.Duration, fn apiFunc) http.Handle
 			var apiErr *apiError
 			var limited *rateLimitError
 			switch {
+			case ctx.Err() == context.Canceled && errors.Is(err, context.Canceled):
+				return
 			case errors.As(err, &limited):
 				tooManyRequests(w, r, limited.retryAfter)
 				return

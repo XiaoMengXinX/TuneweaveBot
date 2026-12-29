@@ -17,6 +17,31 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
 
+func TestSQLLogCancellation(t *testing.T) {
+	var buf bytes.Buffer
+	l := logrus.New()
+	l.SetOutput(&buf)
+	logger := logging.GormLogger(l, "info")
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		ctx     context.Context
+		err     error
+		wantLog bool
+	}{
+		{canceled, context.Canceled, false},
+		{t.Context(), context.Canceled, true},
+		{canceled, errors.New("database is locked"), true},
+		{t.Context(), context.DeadlineExceeded, true},
+	} {
+		buf.Reset()
+		logger.Trace(tc.ctx, time.Now(), func() (string, int64) { return "SELECT 1", 0 }, tc.err)
+		if strings.Contains(buf.String(), tc.err.Error()) != tc.wantLog {
+			t.Errorf("ctx=%v, err=%v, log=%q", tc.ctx.Err(), tc.err, buf.String())
+		}
+	}
+}
+
 func TestSQLLogOmitsCredentials(t *testing.T) {
 	var buf bytes.Buffer
 	l := logrus.New()
@@ -32,6 +57,11 @@ func TestSQLLogOmitsCredentials(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "plugin_kv") || strings.Contains(buf.String(), "private-cookie") {
 		t.Fatal("expected parameterized SQL for plugin credentials")
+	}
+	buf.Reset()
+	st.CachedSongs(t.Context(), []store.SongKey{{Provider: "music", TrackID: "test-track-id"}})
+	if !strings.Contains(buf.String(), "VALUES (?,?)") || strings.Contains(buf.String(), "test-track-id") {
+		t.Fatal("expected parameterized SQL for search results")
 	}
 }
 

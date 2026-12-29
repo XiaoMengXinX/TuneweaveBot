@@ -124,6 +124,9 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 		}
 		var err error
 		if results, err = a.searchTracks(r.Context(), providerName, keyword); err != nil {
+			if errors.Is(err, context.Canceled) && r.Context().Err() == context.Canceled {
+				return nil, err
+			}
 			if errors.Is(err, provider.ErrNoProvider) {
 				return nil, &apiError{http.StatusServiceUnavailable, msgNoProvider}
 			}
@@ -137,6 +140,10 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 			return nil, &apiError{http.StatusBadGateway, msgSearchFailed}
 		}
 	}
+	// 共享搜索完成时，发起请求的用户可能已经离开。
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	type item struct {
 		refDTO
 		ProviderName string `json:"provider_name"`
@@ -146,14 +153,19 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 		Duration     int    `json:"duration"`
 		Cached       bool   `json:"cached"`
 	}
-	items := make([]item, 0, len(results))
+	keys := make([]store.SongKey, 0, len(results))
 	for _, s := range results {
 		// 子资源（节目等）的缓存键需要归一后才知道，这里不标记
-		cached := false
 		if s.Sub == "" {
-			info, ok := a.store.WithContext(r.Context()).GetByRef(s.Provider, s.ID)
-			cached = ok && info.FileID != ""
+			keys = append(keys, store.SongKey{Provider: s.Provider, TrackID: s.ID})
 		}
+	}
+	cached := a.store.CachedSongs(r.Context(), keys)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	items := make([]item, 0, len(results))
+	for _, s := range results {
 		items = append(items, item{
 			refDTO:       refDTO{Provider: s.Provider, ID: s.ID, Sub: s.Sub},
 			ProviderName: a.providerDisplay(s.Provider),
@@ -161,7 +173,7 @@ func (a *App) apiSearch(r *http.Request, user webapp.User) (any, error) {
 			Artists:      textx.JoinNames(s.Artists),
 			Album:        s.Album,
 			Duration:     s.DurationMS / 1000,
-			Cached:       cached,
+			Cached:       s.Sub == "" && cached[store.SongKey{Provider: s.Provider, TrackID: s.ID}],
 		})
 	}
 	return map[string]any{"items": items}, nil

@@ -1,6 +1,8 @@
 package bot
 
 import (
+	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,10 +17,106 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"gorm.io/gorm/logger"
 
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/provider"
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/store"
 )
+
+type searchQueryCounter struct {
+	logger.Interface
+	count int
+}
+
+func (c *searchQueryCounter) Trace(context.Context, time.Time, func() (string, int64), error) {
+	c.count++
+}
+
+func TestWebSearchCacheAfterCancellation(t *testing.T) {
+	a := newTestApp(nil)
+	a.web.guard = newWebGuard()
+	var logs bytes.Buffer
+	a.log.SetOutput(&logs)
+	a.log.SetLevel(logrus.InfoLevel)
+	queries := &searchQueryCounter{Interface: logger.Discard}
+	st, err := store.Open(filepath.Join(t.TempDir(), "search.db"), queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, song := range []store.SongInfo{
+		{Provider: fakeProviderName, TrackID: "0", FileID: "cached"},
+		{Provider: fakeProviderName, TrackID: "1"},
+		{Provider: fakeProviderName, TrackID: "2", FileID: "deleted"},
+		{Provider: "other", TrackID: "3", FileID: "other-file"},
+	} {
+		if err := st.Save(&song); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, err := st.DeleteByRef(fakeProviderName, "2"); err != nil || !ok {
+		t.Fatal("failed to prepare deleted song", err)
+	}
+	a.store = st
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := newFakeProvider()
+	calls := 0
+	p.searchFn = func(shared context.Context, _ string, limit, _ int) ([]provider.TrackSummary, int, error) {
+		calls++
+		cancel()
+		if err := shared.Err(); err != nil {
+			t.Fatal("request canceled the shared search", err)
+		}
+		results := make([]provider.TrackSummary, limit)
+		for i := range results {
+			results[i].ID = fmt.Sprint(i)
+		}
+		results[4].ID, results[4].Sub = "0", "program"
+		results[5].ID = "0"
+		results[6].Provider, results[6].ID = "other", "3"
+		return results, limit, nil
+	}
+	setTestProvider(t, a, p)
+	search := a.api(false, apiTimeout, a.apiSearch)
+	req := httptest.NewRequest(http.MethodGet, "/api/search?q=test", nil)
+	req.Header.Set("Authorization", "tma "+signedInitData(a.cfg.Bot.Token, 42))
+	queries.count = 0
+	search.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+	if queries.count != 0 || logs.Len() != 0 {
+		t.Fatalf("canceled request: %d queries, logs: %s", queries.count, logs.String())
+	}
+	w := httptest.NewRecorder()
+	search.ServeHTTP(w, req)
+	var page struct {
+		Items []struct{ Cached bool }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Items) != searchFetchLimit || calls != 1 {
+		t.Fatalf("shared search: %d calls, %d items, %v", calls, len(page.Items), err)
+	}
+	if queries.count != 1 {
+		t.Fatalf("expected one cache query, got %d", queries.count)
+	}
+	for i, item := range page.Items {
+		if item.Cached != (i == 0 || i == 5 || i == 6) {
+			t.Errorf("item %d: cached=%v", i, item.Cached)
+		}
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	p.searchFn = func(context.Context, string, int, int) ([]provider.TrackSummary, int, error) {
+		stop()
+		return nil, 0, fmt.Errorf("invalid search response")
+	}
+	failed := req.Clone(ctx)
+	failed.URL.RawQuery = "q=other"
+	search.ServeHTTP(httptest.NewRecorder(), failed)
+	if queries.count != 1 || !bytes.Contains(logs.Bytes(), []byte("invalid search response")) {
+		t.Fatalf("shared failure: %d queries, logs: %s", queries.count, logs.String())
+	}
+}
 
 // signedInitData 生成以 token 签名的 initData。
 func signedInitData(token string, userID int64) string {

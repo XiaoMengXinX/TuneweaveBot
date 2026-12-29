@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -110,6 +111,38 @@ func (s *Store) GetByRef(provider, trackID string) (SongInfo, bool) {
 		return songInfo, false
 	}
 	return songInfo, true
+}
+
+type SongKey struct {
+	Provider string
+	TrackID  string
+}
+
+// CachedSongs 只查询已有 Telegram 文件的歌曲，供搜索结果标记缓存状态。
+func (s *Store) CachedSongs(ctx context.Context, keys []SongKey) map[SongKey]bool {
+	if len(keys) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	args := make([]any, 0, 2*len(keys))
+	for _, key := range keys {
+		args = append(args, key.Provider, key.TrackID)
+	}
+	// 先遍历搜索结果，再按复合唯一索引查歌。直接用元组 IN 时 SQLite 可能扫描整个平台的缓存。
+	values := strings.Repeat("(?,?),", len(keys)-1) + "(?,?)"
+	var hits []SongKey
+	err := s.db.WithContext(ctx).Raw(`WITH wanted(provider, track_id) AS (VALUES `+values+`)
+		SELECT s.provider, s.track_id FROM wanted
+		CROSS JOIN song_infos AS s USING (provider, track_id)
+		WHERE s.deleted_at IS NULL AND s.file_id <> ''`, args...).Find(&hits).Error
+	if err != nil {
+		// 查询错误由 GORM 记录，缓存标记缺失不影响展示搜索结果。
+		return nil
+	}
+	cached := make(map[SongKey]bool, len(hits))
+	for _, hit := range hits {
+		cached[hit] = true
+	}
+	return cached
 }
 
 // 按 (provider, track_id) 更新缓存，同时清除软删除标记
