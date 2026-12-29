@@ -291,6 +291,41 @@ func TestHTTPEmptyBodyFailureLog(t *testing.T) {
 	}
 }
 
+func TestHTTPBodyTimeoutStage(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, want string
+	}{
+		{"", "0/42B, 等待正文首字节 2s, 共 2s"},
+		{"abc", "3/42B, 末次读取等待 2s, 共 5s"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			r, w := io.Pipe()
+			var logs bytes.Buffer
+			s := &instanceState{log: logrus.New(), maxHTTPBytes: 42, streams: map[uint32]*httpStream{
+				1: {body: r, cancel: func() {}, method: "GET", host: "cdn.example.com", status: 206, length: 42,
+					diag: &httpDiagnostics{start: time.Now()}},
+			}}
+			s.log.SetOutput(&logs)
+			buf := make([]byte, 42)
+			if tc.prefix != "" {
+				go io.WriteString(w, tc.prefix)
+				if n, err := s.readStream(t.Context(), 1, buf); n != len(tc.prefix) || err != nil {
+					t.Fatalf("first read: %d, %v", n, err)
+				}
+				time.Sleep(3 * time.Second) // 插件处理已收到的数据
+			}
+			go func() {
+				time.Sleep(2 * time.Second)
+				w.CloseWithError(context.DeadlineExceeded)
+			}()
+			_, err := s.readStream(t.Context(), 1, buf)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(logs.String(), tc.want) {
+				t.Fatalf("read: %v, log: %s", err, &logs)
+			}
+		})
+	}
+}
+
 func TestHTTPReadErrorCodes(t *testing.T) {
 	for _, tc := range []struct {
 		err   error

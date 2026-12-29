@@ -480,12 +480,21 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 	if !ok {
 		return 0, fmt.Errorf("unknown stream %d", id)
 	}
-	if stream.diag.readStart.IsZero() {
-		stream.diag.readStart = time.Now()
-	}
-	var reason string
+	var reason, wait string
 	for stream.readErr == nil {
+		readAt := time.Now()
+		if stream.diag.readStart.IsZero() {
+			stream.diag.readStart = readAt
+		}
 		n, err := stream.body.Read(buf)
+		if n == 0 && errors.Is(err, context.DeadlineExceeded) {
+			// 只计阻塞在 Read 的时间，排除插件处理上一块数据的耗时。
+			stage := "末次读取等待"
+			if stream.read == 0 {
+				stage = "等待正文首字节"
+			}
+			wait = fmt.Sprintf("%s %s, 共 ", stage, time.Since(readAt).Round(time.Millisecond))
+		}
 		if n > 0 && stream.read == 0 {
 			stream.diag.firstBody = time.Now()
 		}
@@ -514,8 +523,8 @@ func (s *instanceState) readStream(ctx context.Context, id uint32, buf []byte) (
 		size = fmt.Sprintf("%d/%dB", stream.read, stream.length)
 	}
 	entry := s.logger(ctx)
-	entry.Warnf("%s %s 读取响应体失败：%s (HTTP %d, %s, %s)",
-		stream.method, stream.host, reason, stream.status, size, stream.diag.elapsed(end))
+	entry.Warnf("%s %s 读取响应体失败：%s (HTTP %d, %s, %s%s)",
+		stream.method, stream.host, reason, stream.status, size, wait, stream.diag.elapsed(end))
 	stream.diag.debug(entry, stream.host, end)
 	return 0, stream.readErr
 }

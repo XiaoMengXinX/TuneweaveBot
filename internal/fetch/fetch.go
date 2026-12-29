@@ -45,6 +45,8 @@ type URLRefresh struct {
 	used int
 }
 
+func (r URLRefresh) Used() bool { return r.used > 0 }
+
 type Progress struct {
 	Attempt int    // 第几次尝试，从 1 开始
 	Written int64  // 已下载字节

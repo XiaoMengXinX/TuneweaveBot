@@ -159,6 +159,9 @@ func TestMusicRefreshOnForbidden(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := newTestApp(tg)
+			var logs bytes.Buffer
+			a.log.SetOutput(&logs)
+			a.log.SetLevel(logrus.InfoLevel)
 			a.cfg.Bot.APIURL = srv.URL
 			a.cfg.Plugins.AllowPrivateNetworks = true
 			a.cfg.Download.Retries = tc.retries
@@ -200,6 +203,10 @@ func TestMusicRefreshOnForbidden(t *testing.T) {
 			}
 			if resolves != tc.wantResolves || int(gets.Load()) != len(tc.statuses) {
 				t.Fatalf("resolves=%d, media requests=%d", resolves, gets.Load())
+			}
+			if strings.Contains(logs.String(), "重新解析后发送成功") != (resolves == 2 && err == nil) ||
+				strings.Contains(logs.String(), "重新解析后，音频") != (resolves == 2 && err != nil) {
+				t.Fatalf("refresh outcome: %s", &logs)
 			}
 		})
 	}

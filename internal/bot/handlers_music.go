@@ -423,9 +423,14 @@ func (a *App) downloadOnce(ctx context.Context, ref, display provider.Ref, deliv
 	song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
 	if errors.Is(err, fetch.ErrRefreshURL) && ctx.Err() == nil {
 		// 临时直链遭拒后重新解析一次，沿用当前下载位和同曲请求合并。
-		a.log.WithContext(ctx).WithField("plugin", ref.Provider).Debugf("歌曲 %s 音频下载返回 HTTP 403，重新解析", logging.Field(ref.ID))
+		entry := a.log.WithContext(ctx).WithField("plugin", ref.Provider)
+		entry.Debugf("歌曲 %s 音频下载返回 HTTP 403，重新解析", logging.Field(ref.ID))
 		task.setPhase(phaseResolving)
+		start := time.Now()
 		song, err = a.fetchMusic(ctx, &attempt, display, task, delivery)
+		if err == nil {
+			entry.Infof("歌曲 %s 重新解析后发送成功 (%s)", logging.Field(ref.ID), time.Since(start).Round(time.Millisecond))
+		}
 	}
 	if ctx.Err() == nil {
 		flight.failure, _ = errors.AsType[*musicFailure](err)
@@ -491,7 +496,11 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 			a.setLoginStatus(ctx, ref.Provider, false, version)
 			text = render.CookieExpired(a.providerDisplay(ref.Provider))
 		}
-		return fail(text, fmt.Errorf("歌曲 %s 解析失败：%w (%s)", logging.Field(ref.ID), err, elapsed))
+		action := "解析"
+		if attempt.refresh.Used() {
+			action = "重新解析"
+		}
+		return fail(text, fmt.Errorf("歌曲 %s %s失败：%w (%s)", logging.Field(ref.ID), action, err, elapsed))
 	}
 	if track == nil {
 		// provider 返回 (nil, nil)：没有可用结果，否则后续解引用会 panic
@@ -573,11 +582,14 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 			Policy:   track.Download,
 			Refresh:  &attempt.refresh,
 			OnHTTPError: func(host string, status int, ranged bool) {
-				mode := "整文件"
+				mode := "音频整文件"
 				if ranged {
-					mode = "分片"
+					mode = "音频分片"
 				}
-				a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s 音频%s GET %s 返回 HTTP %d", logging.Field(ref.ID), mode, host, status)
+				if attempt.refresh.Used() {
+					mode = "重新解析后，" + mode
+				}
+				a.log.WithContext(ctx).WithField("plugin", ref.Provider).Warnf("歌曲 %s %s GET %s 返回 HTTP %d", logging.Field(ref.ID), mode, host, status)
 			},
 		}, onProgress); err != nil {
 			if data := track.Extra["retry_resolve_data"]; err == fetch.ErrRefreshURL && data != "" {
