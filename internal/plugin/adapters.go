@@ -58,6 +58,7 @@ func (a *ProviderAdapter) Canonicalize(ctx context.Context, ref provider.Ref) (p
 }
 
 func (a *ProviderAdapter) Resolve(ctx context.Context, ref provider.Ref) (*provider.Track, error) {
+	ctx = context.WithValue(ctx, downloadTrackKey{}, ref.ID)
 	var out struct {
 		Track   *provider.Track `json:"track"`
 		NoAudio *struct {

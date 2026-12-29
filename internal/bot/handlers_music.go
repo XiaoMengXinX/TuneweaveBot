@@ -581,6 +581,9 @@ func (a *App) fetchMusic(ctx context.Context, attempt *musicAttempt, display pro
 			MaxBytes: limit,
 			Policy:   track.Download,
 			Refresh:  &attempt.refresh,
+			OnRetry: func(n int, elapsed time.Duration, err error) {
+				a.log.WithContext(ctx).WithField("plugin", ref.Provider).Debugf("歌曲 %s 第%d次下载失败，准备重试：%v (%s)", logging.Field(ref.ID), n, err, elapsed)
+			},
 			OnHTTPError: func(host string, status int, ranged bool) {
 				mode := "音频整文件"
 				if ranged {

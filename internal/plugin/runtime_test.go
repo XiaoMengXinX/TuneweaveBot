@@ -370,6 +370,32 @@ func TestHTTPRedirectErrorPrivacy(t *testing.T) {
 	}
 }
 
+func TestMediaDownloadCallTimeoutLog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Header().Set("Content-Length", "42")
+		_, _ = io.WriteString(w, "abc")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	s := &instanceState{plugin: "demo", mediaCapable: true, allowedHosts: []string{"127.0.0.1"},
+		scratchDir: dir, downloader: fetch.New(dir, time.Minute, 3, true), log: logrus.New()}
+	defer s.endCall()
+	var logs bytes.Buffer
+	s.log.SetOutput(&logs)
+	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), downloadTrackKey{}, "123"), time.Second)
+	defer cancel()
+	_, err := s.mediaDownload(ctx, mediaDownloadRequest{URL: srv.URL + "/private?sig=secret"})
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Count(logs.String(), "歌曲 123 媒体下载超时") != 1 ||
+		!strings.Contains(logs.String(), "3/42B") || strings.Contains(logs.String(), "secret") {
+		t.Fatalf("timeout: %v, logs: %s", err, &logs)
+	}
+}
+
 func TestHTTPFailureLogPrivacy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/private/success" {
@@ -395,14 +421,15 @@ func TestHTTPFailureLogPrivacy(t *testing.T) {
 		t.Fatal("expected media download error")
 	}
 	s.log.SetLevel(logrus.DebugLevel)
-	if _, err := s.mediaDownload(t.Context(), mediaDownloadRequest{URL: srv.URL + "/private/success?sig=secret"}); err != nil {
+	ctx := context.WithValue(t.Context(), downloadTrackKey{}, "123")
+	if _, err := s.mediaDownload(ctx, mediaDownloadRequest{URL: srv.URL + "/private/success?sig=secret"}); err != nil {
 		t.Fatal(err)
 	}
 	s.downloader = fetch.New(dir, 0, 0, false)
 	if _, err := s.dispatch(t.Context(), "media.probe", []byte(`{"url":"https://127.0.0.1/private?sig=secret"}`), nil); err == nil {
 		t.Fatal("expected media probe rejection")
 	}
-	for _, part := range []string{"plugin=demo", "GET 127.0.0.1", "返回 HTTP 403", "下载返回 HTTP 403", "完成", "媒体探测失败", "拒绝下载私网地址"} {
+	for _, part := range []string{"plugin=demo", "歌曲 123 GET 127.0.0.1", "返回 HTTP 403", "下载返回 HTTP 403", "下载完成，2B", "媒体探测失败", "拒绝下载私网地址"} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %q in %s", part, &logs)
 		}

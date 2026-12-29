@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/internal/fetch"
+	"github.com/XiaoMengXinX/TuneweaveBot/internal/logging"
 )
 
 // DownloadProgress 是宿主下载器回传给上层（如 Telegram 状态消息）的进度。
@@ -24,6 +25,7 @@ type DownloadProgress struct {
 }
 
 type progressCtxKey struct{}
+type downloadTrackKey struct{}
 
 // WithDownloadProgress 把进度回调挂到 ctx 上，media.download 执行期间约每 500ms
 // 同步调用一次，节流由调用方负责。
@@ -74,23 +76,35 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 		}
 	}
 
+	prefix := ""
+	if id, _ := ctx.Value(downloadTrackKey{}).(string); id != "" {
+		prefix = "歌曲 " + logging.Field(id) + " "
+	}
+	entry := s.logger(ctx)
 	req := fetch.Request{
 		URL:      in.URL,
 		FileName: fileName,
 		MaxBytes: maxMediaBytes,
 		Headers:  in.Headers,
 		Policy:   fetch.Policy{ForceMultiThread: true},
+		OnRetry: func(n int, elapsed time.Duration, err error) {
+			entry.Debugf("%s第%d次下载失败，准备重试：%v (%s)", prefix, n, err, elapsed)
+		},
 		OnHTTPError: func(host string, status int, ranged bool) {
 			action := "下载"
 			if ranged {
 				action = "分片下载"
 			}
-			s.logger(ctx).Warnf("GET %s %s返回 HTTP %d", host, action, status)
+			entry.Warnf("%sGET %s %s返回 HTTP %d", prefix, host, action, status)
 		},
 	}
 	if err := s.downloader.DownloadMusic(ctx, req, onProgress); err != nil {
 		if errors.Is(err, fetch.ErrTooLarge) {
-			return nil, fmt.Errorf("media download exceeds %d bytes", maxMediaBytes)
+			return nil, fmt.Errorf("媒体下载超过 %dB 上限", maxMediaBytes)
+		}
+		// 调用到期后 WASM 可能已关闭，读取诊断由宿主保留。
+		if ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+			entry.Warnf("%s媒体下载超时：%v", prefix, err)
 		}
 		return nil, err
 	}
@@ -99,7 +113,7 @@ func (s *instanceState) mediaDownload(ctx context.Context, in mediaDownloadReque
 	if err != nil {
 		return nil, err
 	}
-	s.logger(ctx).Debugf("GET %s 下载完成，%d 字节 (%s)", u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
+	entry.Debugf("%sGET %s 下载完成，%dB (%s)", prefix, u.Host, info.Size(), time.Since(start).Round(time.Millisecond))
 	return &mediaDownloadResponse{
 		Path: ScratchMount + "/" + fileName,
 		Size: info.Size(),
