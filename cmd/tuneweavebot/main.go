@@ -19,7 +19,7 @@ import (
 
 var (
 	releaseRepo string
-	versionName = "v1.2.3"
+	versionName = "v1.2.4"
 	commitSHA   = ""
 	buildTime   = ""
 )
